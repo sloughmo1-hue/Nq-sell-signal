@@ -1,0 +1,661 @@
+//@version=6
+// ============================================================================
+// NQ Confluence Signals  [Fibonacci + EMA + S/R + Market Structure]
+// Intraday indicator for NQ / MNQ futures (1m - 15m recommended).
+//
+// - Signals fire ONLY on confirmed bar close and are never moved or repainted.
+// - Entry = close of the signal bar. Stop = structure / signal-bar extreme +- ATR pad.
+// - TP1 / TP2 = risk multiples (default 1:2, 1:3). TP3 = Fib 1.618 extension if it
+//   lies beyond TP2, otherwise a 1:4 fallback.
+// - The dashboard tracks every signal to TP1 or Stop so you can judge the logic
+//   on YOUR chart. It is a quick sanity check, not a full backtest.
+// ============================================================================
+indicator("NQ Confluence Signals [Fib + EMA + S/R + Structure]", shorttitle = "NQ Confluence", overlay = true, max_lines_count = 500, max_labels_count = 500, max_boxes_count = 50)
+
+if not timeframe.isintraday
+    runtime.error("NQ Confluence: use an intraday timeframe (1m - 15m recommended).")
+
+// ============================== INPUTS ======================================
+G1 = "General"
+tz        = input.string("America/New_York", "Exchange timezone", group = G1)
+useSess   = input.bool(true, "Only signal inside signal session", group = G1)
+sigSess   = input.session("0930-1600", "Signal session", group = G1)
+rthSess   = input.session("0930-1600", "RTH session (previous-day high/low)", group = G1)
+onSess    = input.session("1800-0930", "Overnight session (ONH/ONL)", group = G1)
+atrLen    = input.int(14, "ATR length", minval = 1, group = G1)
+minGradeS = input.string("B", "Minimum grade to show", options = ["B", "A", "A+"], group = G1)
+cooldown  = input.int(6, "Min bars between signals", minval = 0, group = G1)
+
+G2 = "EMA system"
+len1        = input.int(9, "EMA 1", minval = 1, group = G2)
+len2        = input.int(20, "EMA 2", minval = 1, group = G2)
+len3        = input.int(50, "EMA 3", minval = 1, group = G2)
+len4        = input.int(100, "EMA 4", minval = 1, group = G2)
+len5        = input.int(200, "EMA 5", minval = 1, group = G2)
+compressATR = input.float(0.4, "Compression threshold (EMA 1/2/3 spread, in ATR)", minval = 0.0, step = 0.05, group = G2)
+showCross   = input.bool(false, "Mark EMA 1/2 crossovers", group = G2)
+showCompBg  = input.bool(false, "Shade EMA compression (chop)", group = G2)
+
+G3 = "Fibonacci"
+fibLen    = input.int(12, "Fib swing length (bars each side)", minval = 2, group = G3)
+minLegATR = input.float(4.0, "Minimum leg size (ATR)", minval = 0.5, step = 0.5, group = G3)
+showFib   = input.bool(true, "Show retracement levels", group = G3)
+showExt   = input.bool(true, "Show extension targets (1.272 / 1.618)", group = G3)
+
+G4 = "Market structure"
+swLen       = input.int(5, "Structure swing length (bars each side)", minval = 2, group = G4)
+showStruct  = input.bool(true, "Show BOS / CHoCH", group = G4)
+showPiv     = input.bool(false, "Label HH / HL / LH / LL", group = G4)
+reversalWin = input.int(15, "Reversal window after CHoCH (bars)", minval = 1, group = G4)
+
+G5 = "Support / resistance"
+srCount    = input.int(3, "Swing levels kept per side", minval = 1, maxval = 10, group = G5)
+showSR     = input.bool(true, "Show swing S/R lines", group = G5)
+showLevels = input.bool(true, "Show PDH / PDL / ONH / ONL", group = G5)
+retestWin  = input.int(10, "Breakout retest window (bars)", minval = 1, group = G5)
+sweepATR   = input.float(1.5, "Max liquidity-sweep depth (ATR)", step = 0.25, group = G5)
+vwapMode   = input.string("Globex day (18:00 ET)", "VWAP anchor", options = ["Globex day (18:00 ET)", "RTH (09:30 ET)"], group = G5)
+
+G6 = "Signal filters"
+tolATR        = input.float(0.25, "Zone touch tolerance (ATR)", step = 0.05, group = G6)
+penATR        = input.float(0.75, "Max wick penetration through a zone (ATR)", step = 0.05, group = G6)
+wickRatio     = input.float(0.5, "Rejection wick ratio (of candle range)", minval = 0.1, maxval = 0.9, step = 0.05, group = G6)
+minCandleATR  = input.float(0.4, "Min confirmation candle size (ATR)", step = 0.05, group = G6)
+useVol        = input.bool(true, "Require volume confirmation", group = G6)
+volLen        = input.int(20, "Volume average length", minval = 1, group = G6)
+volMult       = input.float(1.0, "Min relative volume", step = 0.1, group = G6)
+volStrongMult = input.float(1.5, "Strong relative volume (bonus point)", step = 0.1, group = G6)
+minRoomR      = input.float(1.0, "Min room to next level (x risk)", step = 0.25, group = G6)
+
+G7 = "Grades (confluence points)"
+bMin  = input.int(4, "B  minimum points", minval = 1, group = G7)
+aMin  = input.int(7, "A  minimum points", minval = 1, group = G7)
+apMin = input.int(9, "A+ minimum points", minval = 1, group = G7)
+
+G8 = "Risk management"
+stopPad    = input.float(0.25, "Stop padding (ATR)", step = 0.05, group = G8)
+minRiskATR = input.float(0.75, "Minimum risk (ATR)", step = 0.05, group = G8)
+maxRiskATR = input.float(3.0, "Maximum risk (ATR) - wider setups are skipped", step = 0.25, group = G8)
+rr1        = input.float(2.0, "TP1 risk:reward", minval = 0.5, step = 0.5, group = G8)
+rr2        = input.float(3.0, "TP2 risk:reward", minval = 0.5, step = 0.5, group = G8)
+rr3        = input.float(4.0, "TP3 fallback risk:reward", minval = 0.5, step = 0.5, group = G8)
+extBars    = input.int(25, "Trade level line length (bars)", minval = 5, maxval = 100, group = G8)
+showTrade  = input.bool(true, "Draw entry / stop / targets on each signal", group = G8)
+
+G9 = "Dashboard"
+showDash = input.bool(true, "Show dashboard", group = G9)
+dashPos  = input.string("Top Right", "Position", options = ["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group = G9)
+
+color cBull = #00C853
+color cBear = #FF1744
+color cGold = #FFD700
+
+// ============================== HELPERS =====================================
+f_supTouch(float lvl, float tl, float pn) =>
+    not na(lvl) and low <= lvl + tl and low >= lvl - pn and close > lvl
+
+f_resTouch(float lvl, float tl, float pn) =>
+    not na(lvl) and high >= lvl - tl and high <= lvl + pn and close < lvl
+
+f_inZ(float v, float bot, float top, float tl) =>
+    not na(v) and not na(bot) and not na(top) and v >= bot - tl and v <= top + tl
+
+f_fib(float hi, float lo, int dir, float r) =>
+    dir == 1 ? hi - (hi - lo) * r : dir == -1 ? lo + (hi - lo) * r : na
+
+f_grade(int sc) =>
+    sc >= apMin ? 3 : sc >= aMin ? 2 : sc >= bMin ? 1 : 0
+
+// Scans a list of price levels against the current bar.
+// Returns: nearest level above, nearest below, support touch, resistance touch,
+//          bull sweep, bear sweep, highest level broken up, lowest level broken down
+f_scan(float[] arr, float tl, float pn, float sweepMax, float pc) =>
+    float nA = na
+    float nB = na
+    bool sup = false
+    bool res = false
+    bool sB = false
+    bool sS = false
+    float bU = na
+    float bD = na
+    int n = array.size(arr)
+    if n > 0
+        for i = 0 to n - 1
+            float v = array.get(arr, i)
+            if not na(v)
+                if v > close and (na(nA) or v < nA)
+                    nA := v
+                if v < close and (na(nB) or v > nB)
+                    nB := v
+                if low <= v + tl and low >= v - pn and close > v
+                    sup := true
+                if high >= v - tl and high <= v + pn and close < v
+                    res := true
+                if low < v and close > v and (v - low) <= sweepMax
+                    sB := true
+                if high > v and close < v and (high - v) <= sweepMax
+                    sS := true
+                if close > v and pc <= v and (na(bU) or v > bU)
+                    bU := v
+                if close < v and pc >= v and (na(bD) or v < bD)
+                    bD := v
+    [nA, nB, sup, res, sB, sS, bU, bD]
+
+f_clearFib(line[] ls, label[] lbs) =>
+    while array.size(ls) > 0
+        line.delete(array.pop(ls))
+    while array.size(lbs) > 0
+        label.delete(array.pop(lbs))
+    true
+
+f_drawTrade(bool isLong, float entry, float stp, float t1, float t2, float t3, int ext) =>
+    int x2 = bar_index + ext
+    color cT = isLong ? cBull : cBear
+    line.new(bar_index, entry, x2, entry, color = color.new(color.gray, 0), style = line.style_dashed, width = 1)
+    line.new(bar_index, stp, x2, stp, color = cBear, style = line.style_solid, width = 1)
+    line.new(bar_index, t1, x2, t1, color = cBull, style = line.style_solid, width = 1)
+    line.new(bar_index, t2, x2, t2, color = color.new(cBull, 25), style = line.style_dashed, width = 1)
+    line.new(bar_index, t3, x2, t3, color = color.new(cBull, 45), style = line.style_dotted, width = 1)
+    label.new(x2, entry, "Entry " + str.tostring(entry, format.mintick), style = label.style_label_left, textcolor = color.white, color = color.new(color.gray, 15), size = size.tiny)
+    label.new(x2, stp, "SL " + str.tostring(stp, format.mintick), style = label.style_label_left, textcolor = color.white, color = color.new(cBear, 15), size = size.tiny)
+    label.new(x2, t1, "TP1 " + str.tostring(t1, format.mintick), style = label.style_label_left, textcolor = color.white, color = color.new(cBull, 15), size = size.tiny)
+    label.new(x2, t2, "TP2 " + str.tostring(t2, format.mintick), style = label.style_label_left, textcolor = color.white, color = color.new(cBull, 30), size = size.tiny)
+    label.new(x2, t3, "TP3 " + str.tostring(t3, format.mintick), style = label.style_label_left, textcolor = color.white, color = color.new(cBull, 45), size = size.tiny)
+    true
+
+f_cell(table t, int c, int r, string txt, color tc, color bg) =>
+    table.cell(t, c, r, txt, text_color = tc, bgcolor = bg, text_size = size.small, text_halign = text.align_left)
+    true
+
+f_lbl(label lb, float v, string t, color c) =>
+    label out = lb
+    if not na(v)
+        if na(out)
+            out := label.new(bar_index, v, t, style = label.style_label_left, textcolor = color.white, color = c, size = size.tiny)
+        label.set_xy(out, bar_index, v)
+        label.set_text(out, t + " " + str.tostring(v, format.mintick))
+    out
+
+// ============================== CORE SERIES =================================
+atr  = ta.atr(atrLen)
+e1   = ta.ema(close, len1)
+e2   = ta.ema(close, len2)
+e3   = ta.ema(close, len3)
+e4   = ta.ema(close, len4)
+e5   = ta.ema(close, len5)
+
+// ---- sessions, previous-day and overnight levels
+inRTH    = not na(time(timeframe.period, rthSess, tz))
+inON     = not na(time(timeframe.period, onSess, tz))
+inSig    = not useSess or not na(time(timeframe.period, sigSess, tz))
+rthStart = inRTH and not inRTH[1]
+rthEnd   = not inRTH and inRTH[1]
+onStart  = inON and not inON[1]
+onEnd    = not inON and inON[1]
+
+var float rthH = na
+var float rthL = na
+var float pdh  = na
+var float pdl  = na
+var float onH  = na
+var float onL  = na
+var float onhF = na
+var float onlF = na
+
+if inRTH
+    rthH := (rthStart or na(rthH)) ? high : math.max(rthH, high)
+    rthL := (rthStart or na(rthL)) ? low : math.min(rthL, low)
+if rthEnd
+    pdh := rthH
+    pdl := rthL
+if inON
+    onH := (onStart or na(onH)) ? high : math.max(onH, high)
+    onL := (onStart or na(onL)) ? low : math.min(onL, low)
+if onEnd
+    onhF := onH
+    onlF := onL
+
+// ---- VWAP
+dayStart = timeframe.change("D")
+vwapAnch = vwapMode == "RTH (09:30 ET)" ? rthStart : dayStart
+vwapV    = ta.vwap(hlc3, vwapAnch)
+bsVwUp   = ta.barssince(ta.crossover(close, vwapV))
+bsVwDn   = ta.barssince(ta.crossunder(close, vwapV))
+vwReclaimBull = bsVwUp <= 3
+vwReclaimBear = bsVwDn <= 3
+
+// ---- EMA states
+emaBullAlign = e1 > e2 and e2 > e3 and close > e3
+emaBearAlign = e1 < e2 and e2 < e3 and close < e3
+emaStackBull = e1 > e2 and e2 > e3 and e3 > e4 and e4 > e5 and close > e5
+emaStackBear = e1 < e2 and e2 < e3 and e3 < e4 and e4 < e5 and close < e5
+emaSpread    = (math.max(e1, e2, e3) - math.min(e1, e2, e3)) / atr
+compress     = emaSpread < compressATR
+xUp          = ta.crossover(e1, e2)
+xDn          = ta.crossunder(e1, e2)
+
+// ---- volume
+volSma    = ta.sma(volume, volLen)
+relVol    = volSma > 0 ? volume / volSma : 1.0
+volOk     = not useVol or relVol >= volMult
+volStrong = relVol >= volStrongMult
+
+// ---- candle confirmation
+rng        = high - low
+body       = math.abs(close - open)
+upW        = high - math.max(open, close)
+loW        = math.min(open, close) - low
+sizeOk     = rng >= minCandleATR * atr
+bullEngulf = close > open and close[1] < open[1] and close >= open[1] and open <= close[1]
+bearEngulf = close < open and close[1] > open[1] and close <= open[1] and open >= close[1]
+bullConfirm = sizeOk and close > open and (bullEngulf or loW >= wickRatio * rng or (body >= 0.5 * rng and close >= low + 0.7 * rng))
+bearConfirm = sizeOk and close < open and (bearEngulf or upW >= wickRatio * rng or (body >= 0.5 * rng and close <= high - 0.7 * rng))
+
+// ---- confirmed-bar-only pivots (no repainting of drawings / state)
+bc     = barstate.isconfirmed
+sphRaw = ta.pivothigh(high, swLen, swLen)
+splRaw = ta.pivotlow(low, swLen, swLen)
+fphRaw = ta.pivothigh(high, fibLen, fibLen)
+fplRaw = ta.pivotlow(low, fibLen, fibLen)
+sph    = bc ? sphRaw : na
+spl    = bc ? splRaw : na
+fph    = bc ? fphRaw : na
+fpl    = bc ? fplRaw : na
+
+// ============================== STATE =======================================
+// structure
+var float swH = na
+var float swL = na
+var int swHIdx = na
+var int swLIdx = na
+var bool swHAct = false
+var bool swLAct = false
+var int structure = 0
+var string lastHT = "-"
+var string lastLT = "-"
+var int lastChochUp = na
+var int lastChochDn = na
+var float[] phVals = array.new_float()
+var float[] plVals = array.new_float()
+var line[] phLines = array.new<line>()
+var line[] plLines = array.new<line>()
+// breakout / retest
+var float brkUpLvl = na
+var int brkUpBar = na
+var float brkDnLvl = na
+var int brkDnBar = na
+// fib
+var float fHigh = na
+var float fLow = na
+var int fHighIdx = na
+var int fLowIdx = na
+var float legHi = na
+var float legLo = na
+var int legDir = 0
+var int legEndIdx = na
+var line[] fibLines = array.new<line>()
+var label[] fibLabels = array.new<label>()
+var box gpBox = na
+// signals / tracking
+var int lastSigBar = na
+var int lastSigIdx = na
+var string lastSigText = "None"
+var int[] tDir = array.new_int()
+var float[] tStop = array.new_float()
+var float[] tTp1 = array.new_float()
+var int wins = 0
+var int losses = 0
+var float netR = 0.0
+var label pdhLbl = na
+var label pdlLbl = na
+var label onhLbl = na
+var label onlLbl = na
+
+// ===================== EVALUATION (state from prior bar) ====================
+tol      = atr * tolATR
+pen      = atr * penATR
+sweepMax = atr * sweepATR
+
+// ---- support / resistance scan (swings + PDH/PDL + ONH/ONL)
+lv = array.copy(phVals)
+array.concat(lv, plVals)
+array.concat(lv, array.from(pdh, pdl, onhF, onlF))
+[nearAbove, nearBelow, srSup, srRes, swpBull0, swpBear0, brkUp0, brkDn0] = f_scan(lv, tol, pen, sweepMax, close[1])
+
+// ---- breakout retest / false breakout
+bool inUpWin = not na(brkUpLvl) and bar_index > brkUpBar and bar_index - brkUpBar <= retestWin
+bool inDnWin = not na(brkDnLvl) and bar_index > brkDnBar and bar_index - brkDnBar <= retestWin
+bool retBull = inUpWin and f_supTouch(brkUpLvl, tol, pen)
+bool retBear = inDnWin and f_resTouch(brkDnLvl, tol, pen)
+bool fbUp    = inUpWin and close < brkUpLvl
+bool fbDn    = inDnWin and close > brkDnLvl
+bool sweepBull = swpBull0 or fbDn
+bool sweepBear = swpBear0 or fbUp
+
+// ---- Fibonacci levels and rejection
+float l236 = f_fib(legHi, legLo, legDir, 0.236)
+float l382 = f_fib(legHi, legLo, legDir, 0.382)
+float l500 = f_fib(legHi, legLo, legDir, 0.5)
+float l618 = f_fib(legHi, legLo, legDir, 0.618)
+float l705 = f_fib(legHi, legLo, legDir, 0.705)
+float l786 = f_fib(legHi, legLo, legDir, 0.786)
+float gpTop = math.max(l618, l705)
+float gpBot = math.min(l618, l705)
+bool gpBullHit = legDir == 1 and low <= gpTop + tol and low >= gpBot - pen and close > gpBot
+bool gpBearHit = legDir == -1 and high >= gpBot - tol and high <= gpTop + pen and close < gpTop
+bool fibBullOther = legDir == 1 and (f_supTouch(l236, tol, pen) or f_supTouch(l382, tol, pen) or f_supTouch(l500, tol, pen) or f_supTouch(l786, tol, pen))
+bool fibBearOther = legDir == -1 and (f_resTouch(l236, tol, pen) or f_resTouch(l382, tol, pen) or f_resTouch(l500, tol, pen) or f_resTouch(l786, tol, pen))
+bool fibBull = gpBullHit or fibBullOther
+bool fibBear = gpBearHit or fibBearOther
+bool gpConfl = legDir != 0 and (f_inZ(e2, gpBot, gpTop, tol) or f_inZ(e3, gpBot, gpTop, tol) or f_inZ(e4, gpBot, gpTop, tol) or f_inZ(e5, gpBot, gpTop, tol) or f_inZ(vwapV, gpBot, gpTop, tol) or f_inZ(pdh, gpBot, gpTop, tol) or f_inZ(pdl, gpBot, gpTop, tol) or f_inZ(onhF, gpBot, gpTop, tol) or f_inZ(onlF, gpBot, gpTop, tol))
+bool inGP = legDir != 0 and close >= gpBot and close <= gpTop
+float extTgt = legDir == 1 ? legLo + (legHi - legLo) * 1.618 : legDir == -1 ? legHi - (legHi - legLo) * 1.618 : na
+
+// ---- EMA dynamic support / resistance, VWAP touches
+bool emaBullTouch = f_supTouch(e2, tol, pen) or f_supTouch(e3, tol, pen) or f_supTouch(e4, tol, pen) or f_supTouch(e5, tol, pen)
+bool emaBearTouch = f_resTouch(e2, tol, pen) or f_resTouch(e3, tol, pen) or f_resTouch(e4, tol, pen) or f_resTouch(e5, tol, pen)
+bool vwBullTouch  = f_supTouch(vwapV, tol, pen)
+bool vwBearTouch  = f_resTouch(vwapV, tol, pen)
+bool srBull = srSup or vwBullTouch
+bool srBear = srRes or vwBearTouch
+
+// ---- structure-based reversal context
+bool chochUpRecent = not na(lastChochUp) and bar_index - lastChochUp <= reversalWin
+bool chochDnRecent = not na(lastChochDn) and bar_index - lastChochDn <= reversalWin
+bool revBull = chochUpRecent and close > e2 and e1 > e2
+bool revBear = chochDnRecent and close < e2 and e1 < e2
+bool emaOkBull = emaBullAlign or revBull
+bool emaOkBear = emaBearAlign or revBear
+
+// ---- risk model
+float swStopL = (not na(swL) and swL < close and (close - swL) <= (maxRiskATR - stopPad) * atr) ? swL : low
+float swStopS = (not na(swH) and swH > close and (swH - close) <= (maxRiskATR - stopPad) * atr) ? swH : high
+float riskL   = math.max(close - (math.min(low, swStopL) - stopPad * atr), minRiskATR * atr)
+float riskS   = math.max((math.max(high, swStopS) + stopPad * atr) - close, minRiskATR * atr)
+float stopL   = close - riskL
+float stopS   = close + riskS
+float tp1L = close + rr1 * riskL
+float tp2L = close + rr2 * riskL
+float tp3L = (not na(extTgt) and extTgt > tp2L) ? extTgt : close + rr3 * riskL
+float tp1S = close - rr1 * riskS
+float tp2S = close - rr2 * riskS
+float tp3S = (not na(extTgt) and extTgt < tp2S) ? extTgt : close - rr3 * riskS
+bool riskOkL = riskL <= maxRiskATR * atr
+bool riskOkS = riskS <= maxRiskATR * atr
+bool roomOkL = na(nearAbove) or (nearAbove - close) >= minRoomR * riskL
+bool roomOkS = na(nearBelow) or (close - nearBelow) >= minRoomR * riskS
+
+// ---- confluence score
+int catL = (fibBull ? 1 : 0) + (emaBullTouch ? 1 : 0) + (srBull ? 1 : 0) + ((sweepBull or retBull) ? 1 : 0)
+int catS = (fibBear ? 1 : 0) + (emaBearTouch ? 1 : 0) + (srBear ? 1 : 0) + ((sweepBear or retBear) ? 1 : 0)
+int scL = (gpBullHit ? 2 : fibBullOther ? 1 : 0) + ((gpBullHit and gpConfl) ? 1 : 0) + (emaBullTouch ? 1 : 0) + (srBull ? 1 : 0) + (sweepBull ? 2 : 0) + (retBull ? 1 : 0) + (emaStackBull ? 2 : emaBullAlign ? 1 : 0) + (volStrong ? 1 : 0) + (vwReclaimBull ? 1 : 0) + (catL >= 3 ? 2 : catL == 2 ? 1 : 0)
+int scS = (gpBearHit ? 2 : fibBearOther ? 1 : 0) + ((gpBearHit and gpConfl) ? 1 : 0) + (emaBearTouch ? 1 : 0) + (srBear ? 1 : 0) + (sweepBear ? 2 : 0) + (retBear ? 1 : 0) + (emaStackBear ? 2 : emaBearAlign ? 1 : 0) + (volStrong ? 1 : 0) + (vwReclaimBear ? 1 : 0) + (catS >= 3 ? 2 : catS == 2 ? 1 : 0)
+int gradeL = f_grade(scL)
+int gradeS = f_grade(scS)
+int minG = minGradeS == "A+" ? 3 : minGradeS == "A" ? 2 : 1
+
+// ---- signal conditions
+bool baseL = structure == 1 and close > vwapV and emaOkBull and bullConfirm and volOk and not compress and inSig and (fibBull or emaBullTouch or srBull or sweepBull or retBull) and riskOkL and roomOkL
+bool baseS = structure == -1 and close < vwapV and emaOkBear and bearConfirm and volOk and not compress and inSig and (fibBear or emaBearTouch or srBear or sweepBear or retBear) and riskOkS and roomOkS
+bool cdOk  = na(lastSigBar) or bar_index - lastSigBar >= cooldown
+bool buySig  = bc and baseL and cdOk and gradeL >= minG
+bool sellSig = bc and baseS and cdOk and gradeS >= minG and not buySig
+
+// ============================ STATE UPDATES =================================
+// ---- BOS / CHoCH (close beyond last confirmed swing)
+bool bosUp = false
+bool bosDn = false
+bool chochUp = false
+bool chochDn = false
+if bc
+    if swHAct and close > swH
+        chochUp := structure == -1
+        bosUp := structure != -1
+        if showStruct
+            line.new(swHIdx, swH, bar_index, swH, color = chochUp ? cGold : color.new(cBull, 30), style = line.style_dotted, width = 1)
+            label.new(math.round((swHIdx + bar_index) / 2.0), swH, chochUp ? "CHoCH" : "BOS", style = label.style_label_down, textcolor = chochUp ? cGold : cBull, color = color.new(color.black, 100), size = size.tiny)
+        structure := 1
+        swHAct := false
+        if chochUp
+            lastChochUp := bar_index
+    if swLAct and close < swL
+        chochDn := structure == 1
+        bosDn := structure != 1
+        if showStruct
+            line.new(swLIdx, swL, bar_index, swL, color = chochDn ? cGold : color.new(cBear, 30), style = line.style_dotted, width = 1)
+            label.new(math.round((swLIdx + bar_index) / 2.0), swL, chochDn ? "CHoCH" : "BOS", style = label.style_label_up, textcolor = chochDn ? cGold : cBear, color = color.new(color.black, 100), size = size.tiny)
+        structure := -1
+        swLAct := false
+        if chochDn
+            lastChochDn := bar_index
+
+// ---- new structure pivots -> HH/LH/HL/LL + swing S/R lines
+if not na(sph)
+    lastHT := na(swH) ? "-" : (sph > swH ? "HH" : "LH")
+    swH := sph
+    swHIdx := bar_index - swLen
+    swHAct := true
+    array.unshift(phVals, sph)
+    array.unshift(phLines, line.new(swHIdx, sph, bar_index, sph, extend = extend.right, color = showSR ? color.new(cBear, 55) : na, style = line.style_dashed, width = 1))
+    while array.size(phVals) > srCount
+        array.pop(phVals)
+        line.delete(array.pop(phLines))
+    if showPiv
+        label.new(swHIdx, sph, lastHT, style = label.style_label_down, textcolor = lastHT == "HH" ? cBull : cBear, color = color.new(color.black, 100), size = size.tiny)
+if not na(spl)
+    lastLT := na(swL) ? "-" : (spl > swL ? "HL" : "LL")
+    swL := spl
+    swLIdx := bar_index - swLen
+    swLAct := true
+    array.unshift(plVals, spl)
+    array.unshift(plLines, line.new(swLIdx, spl, bar_index, spl, extend = extend.right, color = showSR ? color.new(cBull, 55) : na, style = line.style_dashed, width = 1))
+    while array.size(plVals) > srCount
+        array.pop(plVals)
+        line.delete(array.pop(plLines))
+    if showPiv
+        label.new(swLIdx, spl, lastLT, style = label.style_label_up, textcolor = lastLT == "HL" ? cBull : cBear, color = color.new(color.black, 100), size = size.tiny)
+
+// ---- breakout / retest bookkeeping
+if bc
+    if not na(brkUp0)
+        brkUpLvl := brkUp0
+        brkUpBar := bar_index
+    else if not na(brkUpLvl) and (bar_index - brkUpBar > retestWin or fbUp or retBull)
+        brkUpLvl := na
+    if not na(brkDn0)
+        brkDnLvl := brkDn0
+        brkDnBar := bar_index
+    else if not na(brkDnLvl) and (bar_index - brkDnBar > retestWin or fbDn or retBear)
+        brkDnLvl := na
+
+// ---- Fibonacci leg management
+bool legChanged = false
+if not na(fph)
+    fHigh := fph
+    fHighIdx := bar_index - fibLen
+    if not na(fLow) and fLowIdx < fHighIdx and (fHigh - fLow) >= minLegATR * atr
+        legHi := fHigh
+        legLo := fLow
+        legDir := 1
+        legEndIdx := fHighIdx
+        legChanged := true
+if not na(fpl)
+    fLow := fpl
+    fLowIdx := bar_index - fibLen
+    if not na(fHigh) and fHighIdx < fLowIdx and (fHigh - fLow) >= minLegATR * atr
+        legHi := fHigh
+        legLo := fLow
+        legDir := -1
+        legEndIdx := fLowIdx
+        legChanged := true
+if bc
+    if legDir == 1 and high > legHi
+        legHi := high
+        legEndIdx := bar_index
+        legChanged := true
+    else if legDir == -1 and low < legLo
+        legLo := low
+        legEndIdx := bar_index
+        legChanged := true
+    if legDir == 1 and close < legLo
+        legDir := 0
+        legChanged := true
+    else if legDir == -1 and close > legHi
+        legDir := 0
+        legChanged := true
+
+if legChanged
+    f_clearFib(fibLines, fibLabels)
+    if not na(gpBox)
+        box.delete(gpBox)
+        gpBox := na
+    if legDir != 0 and showFib
+        float rngLeg = legHi - legLo
+        float p618 = f_fib(legHi, legLo, legDir, 0.618)
+        float p705 = f_fib(legHi, legLo, legDir, 0.705)
+        gpBox := box.new(legEndIdx, math.max(p618, p705), bar_index, math.min(p618, p705), border_color = color.new(cGold, 50), bgcolor = color.new(cGold, 85), extend = extend.right)
+        float[] rs = array.from(0.236, 0.382, 0.5, 0.618, 0.705, 0.786)
+        for i = 0 to 5
+            float r = array.get(rs, i)
+            float p = f_fib(legHi, legLo, legDir, r)
+            bool isGP = i == 3 or i == 4
+            color fc = isGP ? cGold : color.new(color.gray, 30)
+            array.push(fibLines, line.new(legEndIdx, p, bar_index, p, extend = extend.right, color = fc, style = isGP ? line.style_solid : line.style_dotted, width = isGP ? 2 : 1))
+            array.push(fibLabels, label.new(bar_index, p, str.tostring(r, "#.###"), style = label.style_label_left, textcolor = fc, color = color.new(color.black, 100), size = size.tiny))
+    if legDir != 0 and showExt
+        float[] xs = array.from(1.272, 1.618)
+        for i = 0 to 1
+            float xr = array.get(xs, i)
+            float px = legDir == 1 ? legLo + (legHi - legLo) * xr : legHi - (legHi - legLo) * xr
+            array.push(fibLines, line.new(legEndIdx, px, bar_index, px, extend = extend.right, color = color.new(color.teal, 20), style = line.style_dashed, width = 1))
+            array.push(fibLabels, label.new(bar_index, px, "Ext " + str.tostring(xr, "#.###"), style = label.style_label_left, textcolor = color.teal, color = color.new(color.black, 100), size = size.tiny))
+
+// ---- track every signal to TP1 or stop (stop assumed first if both hit in one bar)
+if bc
+    int ti = array.size(tDir) - 1
+    while ti >= 0
+        int d = array.get(tDir, ti)
+        float stp = array.get(tStop, ti)
+        float t1 = array.get(tTp1, ti)
+        bool hitSL = d == 1 ? low <= stp : high >= stp
+        bool hitTP = d == 1 ? high >= t1 : low <= t1
+        if hitSL
+            losses += 1
+            netR -= 1.0
+            array.remove(tDir, ti)
+            array.remove(tStop, ti)
+            array.remove(tTp1, ti)
+        else if hitTP
+            wins += 1
+            netR += rr1
+            array.remove(tDir, ti)
+            array.remove(tStop, ti)
+            array.remove(tTp1, ti)
+        ti -= 1
+
+// ---- act on signals
+if buySig
+    lastSigBar := bar_index
+    lastSigIdx := bar_index
+    string gT = gradeL == 3 ? "A+" : gradeL == 2 ? "A" : "B"
+    lastSigText := "BUY " + gT + " (" + str.tostring(scL) + " pts)"
+    if showTrade
+        f_drawTrade(true, close, stopL, tp1L, tp2L, tp3L, extBars)
+    array.push(tDir, 1)
+    array.push(tStop, stopL)
+    array.push(tTp1, tp1L)
+    alert('{"symbol":"NQ","action":"BUY","grade":"' + gT + '","entry":' + str.tostring(close, format.mintick) + ',"stop":' + str.tostring(stopL, format.mintick) + ',"tp1":' + str.tostring(tp1L, format.mintick) + ',"tp2":' + str.tostring(tp2L, format.mintick) + ',"tp3":' + str.tostring(tp3L, format.mintick) + '}', alert.freq_once_per_bar_close)
+if sellSig
+    lastSigBar := bar_index
+    lastSigIdx := bar_index
+    string gT = gradeS == 3 ? "A+" : gradeS == 2 ? "A" : "B"
+    lastSigText := "SELL " + gT + " (" + str.tostring(scS) + " pts)"
+    if showTrade
+        f_drawTrade(false, close, stopS, tp1S, tp2S, tp3S, extBars)
+    array.push(tDir, -1)
+    array.push(tStop, stopS)
+    array.push(tTp1, tp1S)
+    alert('{"symbol":"NQ","action":"SELL","grade":"' + gT + '","entry":' + str.tostring(close, format.mintick) + ',"stop":' + str.tostring(stopS, format.mintick) + ',"tp1":' + str.tostring(tp1S, format.mintick) + ',"tp2":' + str.tostring(tp2S, format.mintick) + ',"tp3":' + str.tostring(tp3S, format.mintick) + '}', alert.freq_once_per_bar_close)
+
+// ============================== PLOTS =======================================
+plot(e1, "EMA 1", color = #00E5FF, linewidth = 1)
+plot(e2, "EMA 2", color = #FFEB3B, linewidth = 1)
+plot(e3, "EMA 3", color = #FF9800, linewidth = 2)
+plot(e4, "EMA 4", color = #AB47BC, linewidth = 2)
+plot(e5, "EMA 5", color = #607D8B, linewidth = 2)
+plot(vwapV, "VWAP", color = #2962FF, linewidth = 2)
+plot(showLevels ? pdh : na, "Prev day high", color = #FF4081, style = plot.style_linebr, linewidth = 1)
+plot(showLevels ? pdl : na, "Prev day low", color = #FF4081, style = plot.style_linebr, linewidth = 1)
+plot(showLevels ? onhF : na, "Overnight high", color = #B388FF, style = plot.style_linebr, linewidth = 1)
+plot(showLevels ? onlF : na, "Overnight low", color = #B388FF, style = plot.style_linebr, linewidth = 1)
+bgcolor(showCompBg and compress ? color.new(color.gray, 88) : na)
+plotshape(showCross and xUp, "EMA cross up", shape.circle, location.belowbar, color = color.new(cBull, 30), size = size.tiny)
+plotshape(showCross and xDn, "EMA cross down", shape.circle, location.abovebar, color = color.new(cBear, 30), size = size.tiny)
+
+plotshape(buySig and gradeL == 3, "BUY A+", style = shape.triangleup, location = location.belowbar, color = cBull, text = "BUY A+", textcolor = cBull, size = size.normal)
+plotshape(buySig and gradeL == 2, "BUY A", style = shape.triangleup, location = location.belowbar, color = cBull, text = "BUY A", textcolor = cBull, size = size.small)
+plotshape(buySig and gradeL == 1, "BUY B", style = shape.triangleup, location = location.belowbar, color = cBull, text = "BUY B", textcolor = cBull, size = size.tiny)
+plotshape(sellSig and gradeS == 3, "SELL A+", style = shape.triangledown, location = location.abovebar, color = cBear, text = "SELL A+", textcolor = cBear, size = size.normal)
+plotshape(sellSig and gradeS == 2, "SELL A", style = shape.triangledown, location = location.abovebar, color = cBear, text = "SELL A", textcolor = cBear, size = size.small)
+plotshape(sellSig and gradeS == 1, "SELL B", style = shape.triangledown, location = location.abovebar, color = cBear, text = "SELL B", textcolor = cBear, size = size.tiny)
+
+if barstate.islast and showLevels
+    pdhLbl := f_lbl(pdhLbl, pdh, "PDH", color.new(#FF4081, 25))
+    pdlLbl := f_lbl(pdlLbl, pdl, "PDL", color.new(#FF4081, 25))
+    onhLbl := f_lbl(onhLbl, onhF, "ONH", color.new(#B388FF, 25))
+    onlLbl := f_lbl(onlLbl, onlF, "ONL", color.new(#B388FF, 25))
+
+// ============================== DASHBOARD ===================================
+tblPos = dashPos == "Top Right" ? position.top_right : dashPos == "Top Left" ? position.top_left : dashPos == "Bottom Right" ? position.bottom_right : position.bottom_left
+var table dash = table.new(tblPos, 2, 8, bgcolor = color.new(color.black, 15), border_color = color.new(color.gray, 60), border_width = 1)
+
+if showDash and barstate.islast
+    color cLbl = color.new(color.white, 10)
+    color cBg  = color.new(color.black, 100)
+    string emaState = compress ? "Compressed (chop)" : emaStackBull ? "Bullish - full stack" : emaBullAlign ? "Bullish" : emaStackBear ? "Bearish - full stack" : emaBearAlign ? "Bearish" : "Mixed"
+    color emaCol = compress ? color.gray : emaBullAlign ? cBull : emaBearAlign ? cBear : color.silver
+    string stText = structure == 1 ? "Bullish (" + lastHT + "/" + lastLT + ")" : structure == -1 ? "Bearish (" + lastHT + "/" + lastLT + ")" : "Undefined"
+    color stCol = structure == 1 ? cBull : structure == -1 ? cBear : color.silver
+    bool aboveV = close > vwapV
+    string volTxt = str.tostring(relVol, "#.0") + "x " + (volStrong ? "(high)" : relVol >= volMult ? "(ok)" : "(low)")
+    color volCol = volStrong ? cBull : relVol >= volMult ? color.silver : cBear
+    string fibTxt = legDir == 1 ? (inGP ? "Bull leg - IN golden pocket" : "Bull leg (fib support)") : legDir == -1 ? (inGP ? "Bear leg - IN golden pocket" : "Bear leg (fib resistance)") : "No active leg"
+    color fibCol = inGP ? cGold : legDir == 1 ? cBull : legDir == -1 ? cBear : color.silver
+    int bias = structure + (emaBullAlign ? 1 : emaBearAlign ? -1 : 0) + (aboveV ? 1 : -1)
+    string biasTxt = (bias > 0 ? "+" : "") + str.tostring(bias) + " / 3  " + (math.abs(bias) == 3 ? "Strong" : math.abs(bias) == 2 ? "Moderate" : "Weak")
+    color biasCol = bias >= 2 ? cBull : bias <= -2 ? cBear : color.silver
+    int totalT = wins + losses
+    string perfTxt = totalT > 0 ? str.tostring(wins) + "W / " + str.tostring(losses) + "L  (" + str.tostring(wins * 100.0 / totalT, "#") + "%)  " + (netR >= 0 ? "+" : "") + str.tostring(netR, "#.0") + "R" : "No closed signals"
+    string ageTxt = na(lastSigIdx) ? "" : "  " + str.tostring(bar_index - lastSigIdx) + " bars ago"
+    f_cell(dash, 0, 0, "Trend (EMA)", cLbl, cBg)
+    f_cell(dash, 1, 0, emaState, emaCol, cBg)
+    f_cell(dash, 0, 1, "Structure", cLbl, cBg)
+    f_cell(dash, 1, 1, stText, stCol, cBg)
+    f_cell(dash, 0, 2, "VWAP", cLbl, cBg)
+    f_cell(dash, 1, 2, aboveV ? "Price above" : "Price below", aboveV ? cBull : cBear, cBg)
+    f_cell(dash, 0, 3, "Volume", cLbl, cBg)
+    f_cell(dash, 1, 3, volTxt, volCol, cBg)
+    f_cell(dash, 0, 4, "Fibonacci", cLbl, cBg)
+    f_cell(dash, 1, 4, fibTxt, fibCol, cBg)
+    f_cell(dash, 0, 5, "Bias strength", cLbl, cBg)
+    f_cell(dash, 1, 5, biasTxt, biasCol, cBg)
+    f_cell(dash, 0, 6, "Last signal", cLbl, cBg)
+    f_cell(dash, 1, 6, lastSigText + ageTxt, str.contains(lastSigText, "BUY") ? cBull : str.contains(lastSigText, "SELL") ? cBear : color.silver, cBg)
+    f_cell(dash, 0, 7, "Signals to TP1/SL", cLbl, cBg)
+    f_cell(dash, 1, 7, perfTxt, netR >= 0 ? cBull : cBear, cBg)
+
+// ============================== ALERTS ======================================
+// Use "Any alert() function call" for the JSON message with grade / entry / stop / targets,
+// or pick one of the alertcondition() entries below.
+alertcondition(buySig, "BUY signal (any grade)", "NQ BUY signal @ {{close}}")
+alertcondition(sellSig, "SELL signal (any grade)", "NQ SELL signal @ {{close}}")
+alertcondition(buySig and gradeL == 3, "BUY A+", "NQ BUY A+ @ {{close}}")
+alertcondition(sellSig and gradeS == 3, "SELL A+", "NQ SELL A+ @ {{close}}")
+alertcondition(buySig and gradeL >= 2, "BUY A or better", "NQ BUY A/A+ @ {{close}}")
+alertcondition(sellSig and gradeS >= 2, "SELL A or better", "NQ SELL A/A+ @ {{close}}")
+alertcondition(chochUp, "Bullish CHoCH", "NQ bullish CHoCH @ {{close}}")
+alertcondition(chochDn, "Bearish CHoCH", "NQ bearish CHoCH @ {{close}}")
+alertcondition(bosUp, "Bullish BOS", "NQ bullish BOS @ {{close}}")
+alertcondition(bosDn, "Bearish BOS", "NQ bearish BOS @ {{close}}")
+alertcondition(bc and gpBullHit, "Golden pocket support touch", "NQ price rejected in bullish golden pocket @ {{close}}")
+alertcondition(bc and gpBearHit, "Golden pocket resistance touch", "NQ price rejected in bearish golden pocket @ {{close}}")
