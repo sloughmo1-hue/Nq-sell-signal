@@ -265,20 +265,52 @@ function forecastRenderDetail(){
 function forecastRenderList(){
  const root=$('forecastList'),events=forecastEvents.filter(e=>e.scheduledAt).sort((a,b)=>Date.parse(a.scheduledAt)-Date.parse(b.scheduledAt));
  if(!events.length){root.textContent='No events returned by the calendar.';return}
- root.innerHTML=events.map((e,i)=>{const st=forecastStats[forecastKey(e.eventName)],b=forecastClass(st),past=Date.parse(e.scheduledAt)<Date.now(),label=b==='bull'?'🟢 BULLISH NQ':b==='bear'?'🔴 BEARISH NQ':'🟡 NOT SURE / MIXED',date=new Intl.DateTimeFormat('en-US',{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/New_York',timeZoneName:'short'}).format(new Date(e.scheduledAt));const colors=b==='bull'?{bg:'#123b32',border:'#29bd87,tag:'#20a879'}:b==='bear'?{bg:'#421f2a',border:'#e05c70',tag:'#d94d63'}:{bg:'#3c351d',border:'#b99b3c',tag:'#9b8129'};
+ root.innerHTML=events.map((e,i)=>{const st=forecastStats[forecastKey(e.eventName)],b=forecastClass(st),past=Date.parse(e.scheduledAt)<Date.now(),label=b==='bull'?'🟢 BULLISH NQ':b==='bear'?'🔴 BEARISH NQ':'🟡 NOT SURE / MIXED',date=new Intl.DateTimeFormat('en-US',{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/New_York',timeZoneName:'short'}).format(new Date(e.scheduledAt));const colors=b==='bull'?{bg:'#123b32',border:'#29bd87',tag:'#20a879'}:b==='bear'?{bg:'#421f2a',border:'#e05c70',tag:'#d94d63'}:{bg:'#3c351d',border:'#b99b3c',tag:'#9b8129'};
   return '<button type="button" data-fidx="'+i+'" style="display:block;width:100%;text-align:left;background:'+colors.bg+';border:2px solid '+colors.border+';margin:9px 0;padding:14px;border-radius:12px;color:#f5f7fb"><div class="marketline"><b style="font-size:15px">'+escForecast(e.eventName)+'</b><span style="display:inline-block;background:'+colors.tag+';color:white;font-weight:800;font-size:12px;padding:7px 11px;border-radius:20px">'+label+'</span></div><div style="color:#c2cedd;font-size:12px;margin-top:7px">'+date+' · '+String(e.importance||'unknown').toUpperCase()+' importance · '+(past?'Released':'Upcoming')+'</div><div style="color:#dbe5f1;font-size:12px;margin-top:6px">Previous: '+escForecast(e.previous)+' · Forecast: '+escForecast(e.forecast??'Not published')+' · Actual: '+escForecast(e.actual??'Pending')+'</div></button>'}).join('');
  root.querySelectorAll('[data-fidx]').forEach(b=>b.addEventListener('click',()=>{forecastSelected=events[Number(b.dataset.fidx)];forecastRenderDetail()}));
  if(!forecastSelected)forecastSelected=events.find(e=>Date.parse(e.scheduledAt)>=Date.now())||events[0];forecastRenderDetail();
 }
+async function forecastFetchWithTimeout(url,ms){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),ms);
+ try{return await fetch(url,{cache:'no-store',signal:controller.signal})}
+ finally{clearTimeout(timer)}
+}
 async function loadEconomicForecast(){
- const status=$('forecastStatus');status.textContent='Loading calendar and history…';
+ const status=$('forecastStatus'),root=$('forecastList'),cacheKey='nqForecastCalendarCacheV1';
+ let cached=false;
  try{
-  const from=new Date(Date.now()-7*86400000).toISOString().slice(0,10),to=new Date(Date.now()+45*86400000).toISOString().slice(0,10);
-  const [cr,hr]=await Promise.all([fetch('https://xoomar.com/api/markets/calendar?from='+from+'&to='+to,{cache:'no-store'}),fetch('https://raw.githubusercontent.com/trafice/us-release-reactions/main/us_release_reactions.csv',{cache:'no-store'})]);
-  if(!cr.ok)throw new Error('Calendar HTTP '+cr.status);const cal=await cr.json();forecastEvents=Array.isArray(cal.data)?cal.data:[];
-  if(hr.ok)forecastStats=buildReactionStats(parseCsv(await hr.text()));else forecastStats={};
-  forecastRenderList();status.textContent='Updated '+(cal.updatedAt?new Date(cal.updatedAt).toLocaleTimeString():'now')+' · '+forecastEvents.length+' events';
- }catch(err){status.textContent='Feed unavailable: '+err.message;$('forecastList').textContent='Calendar unavailable. The existing TradingView calendar remains available above; retry shortly.'}
+  const saved=localStorage.getItem(cacheKey);
+  if(saved){const parsed=JSON.parse(saved);if(Array.isArray(parsed.events)&&parsed.events.length){forecastEvents=parsed.events;cached=true;forecastRenderList();status.textContent='Showing saved events · checking for updates…';}}
+ }catch(e){}
+ const from=new Date(Date.now()-7*86400000).toISOString().slice(0,10),to=new Date(Date.now()+45*86400000).toISOString().slice(0,10);
+ const calendarTask=(async()=>{
+  const response=await forecastFetchWithTimeout('https://xoomar.com/api/markets/calendar?from='+from+'&to='+to,10000);
+  if(!response.ok)throw new Error('Calendar HTTP '+response.status);
+  const cal=await response.json();
+  if(!cal||!Array.isArray(cal.data))throw new Error('Calendar returned an unexpected response');
+  forecastEvents=cal.data;forecastSelected=null;
+  try{localStorage.setItem(cacheKey,JSON.stringify({savedAt:Date.now(),events:forecastEvents}))}catch(e){}
+  forecastRenderList();
+  status.textContent='Calendar updated '+(cal.updatedAt?new Date(cal.updatedAt).toLocaleTimeString():'just now')+' · '+forecastEvents.length+' events';
+  return cal;
+ })();
+ const historyTask=(async()=>{
+  const response=await forecastFetchWithTimeout('https://raw.githubusercontent.com/trafice/us-release-reactions/main/us_release_reactions.csv',12000);
+  if(!response.ok)throw new Error('History HTTP '+response.status);
+  forecastStats=buildReactionStats(parseCsv(await response.text()));
+  if(forecastSelected)forecastRenderDetail();
+  return true;
+ })();
+ const [calendarResult,historyResult]=await Promise.allSettled([calendarTask,historyTask]);
+ if(calendarResult.status==='rejected'){
+  const reason=calendarResult.reason?.name==='AbortError'?'Calendar request timed out':(calendarResult.reason?.message||'Calendar connection failed');
+  status.textContent=cached?'Showing saved events · refresh failed: '+reason:'Calendar unavailable: '+reason;
+  if(!cached)root.textContent='Could not reach the event calendar. Try Refresh forecast in a moment.';
+ }
+ if(historyResult.status==='rejected'){
+  const reason=historyResult.reason?.name==='AbortError'?'historical download timed out':(historyResult.reason?.message||'historical download failed');
+  status.textContent+=(calendarResult.status==='fulfilled'?' · ':'')+'Historical analysis unavailable ('+reason+'); event list can still load.';
+ }
 }
 $('forecastRefresh').addEventListener('click',loadEconomicForecast);loadEconomicForecast();setInterval(loadEconomicForecast,15*60*1000);
 
