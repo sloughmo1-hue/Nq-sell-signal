@@ -142,26 +142,24 @@ var int doubleTopBar = na
 var int doubleBottomBar = na
 bool newDoubleTop = false
 bool newDoubleBottom = false
+pBar = bar_index - patternRightBars
+topTol = math.max(math.abs(nz(previousTop, close)) * patternTolerancePct / 100.0, tick * 4)
+bottomTol = math.max(math.abs(nz(previousBottom, close)) * patternTolerancePct / 100.0, tick * 4)
+topMatch = not na(previousTop) and not na(previousTopBar) and pBar > previousTopBar and pBar - previousTopBar <= patternMaxBars and math.abs(pHigh - previousTop) <= topTol
+bottomMatch = not na(previousBottom) and not na(previousBottomBar) and pBar > previousBottomBar and pBar - previousBottomBar <= patternMaxBars and math.abs(pLow - previousBottom) <= bottomTol
 
+if not na(pHigh) and topMatch
+    newDoubleTop := true
+    doubleTopNeck := ta.lowest(low, patternMaxBars)[patternRightBars]
+    doubleTopBar := bar_index
+if not na(pLow) and bottomMatch
+    newDoubleBottom := true
+    doubleBottomNeck := ta.highest(high, patternMaxBars)[patternRightBars]
+    doubleBottomBar := bar_index
 if not na(pHigh)
-    pBar = bar_index - patternRightBars
-    if not na(previousTop) and pBar > previousTopBar and pBar - previousTopBar <= patternMaxBars
-        tol = math.max(math.abs(previousTop) * patternTolerancePct / 100.0, tick * 4)
-        if math.abs(pHigh - previousTop) <= tol
-            newDoubleTop := true
-            doubleTopNeck := ta.lowest(low, pBar - previousTopBar + 1)[patternRightBars]
-            doubleTopBar := bar_index
     previousTop := pHigh
     previousTopBar := pBar
-
 if not na(pLow)
-    pBar = bar_index - patternRightBars
-    if not na(previousBottom) and pBar > previousBottomBar and pBar - previousBottomBar <= patternMaxBars
-        tol = math.max(math.abs(previousBottom) * patternTolerancePct / 100.0, tick * 4)
-        if math.abs(pLow - previousBottom) <= tol
-            newDoubleBottom := true
-            doubleBottomNeck := ta.highest(high, pBar - previousBottomBar + 1)[patternRightBars]
-            doubleBottomBar := bar_index
     previousBottom := pLow
     previousBottomBar := pBar
 
