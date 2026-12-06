@@ -96,12 +96,10 @@ var float lastPH = na
 var float lastPL = na
 var int lastPHBar = na
 var int lastPLBar = na
-if not na(ph)
-    lastPH := ph
-    lastPHBar := bar_index - pivotLen
-if not na(pl)
-    lastPL := pl
-    lastPLBar := bar_index - pivotLen
+lastPH := not na(ph) ? ph : lastPH
+lastPHBar := not na(ph) ? bar_index - pivotLen : lastPHBar
+lastPL := not na(pl) ? pl : lastPL
+lastPLBar := not na(pl) ? bar_index - pivotLen : lastPLBar
 
 upLeg = not na(lastPL) and not na(lastPH) and lastPLBar < lastPHBar and lastPH > lastPL
 downLeg = not na(lastPL) and not na(lastPH) and lastPHBar < lastPLBar and lastPH > lastPL
