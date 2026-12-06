@@ -16,9 +16,10 @@
 <section class="card full">
 <h2>Crypto Perps — Live Market Feed</h2>
 <div class="marketline">
-<label>Market <select id="cryptoCoin"><option value="XLM">XLM Perpetual</option><option value="BTC">BTC Perpetual</option><option value="ETH">ETH Perpetual</option><option value="SOL">SOL Perpetual</option></select></label>
+<label>Market <select id="cryptoCoin"><option value="XLM">XLM Perpetual</option><option value="BTC">BTC Perpetual</option><option value="ETH">ETH Perpetual</option><option value="SOL">SOL Perpetual</option><option value="XRP">XRP Perpetual</option><option value="ALGO">ALGO Perpetual</option><option value="CC">CC Perpetual</option><option value="" disabled>QNT (Quant) — no matching Hyperliquid perp</option><option value="" disabled>XDC — no matching Hyperliquid perp</option></select></label>
 <span id="feedStatus" class="pill yellow">Connecting to Hyperliquid…</span>
 </div>
+<p class="feednote">XRP, ALGO and CC are available in the current Hyperliquid perp catalogue. QNT (Quant token) and XDC are shown as unavailable because we could not verify matching perpetual contracts on this feed; QNT listings with a similar ticker may refer to a different asset. We can add separate spot-price tracking later.</p>
 <div class="marketline" style="margin-top:15px">
 <div><div class="muted small">Perpetual mid price (USD)</div><div class="price" id="cryptoPrice">—</div></div>
 <div><div class="muted small">24-hour change</div><div class="result" id="cryptoChange">—</div></div>
