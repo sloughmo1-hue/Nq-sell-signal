@@ -128,9 +128,9 @@ emaLongOK = close > ema9 and ema9 > ema20
 emaShortOK = close < ema9 and ema9 < ema20
 
 // ─────────────────────────────────────────────────────────────────────────────
-// DOUBLE TOP / DOUBLE BOTTOM — EARLY REJECTION BEFORE NECKLINE BREAK
-// The pivot is confirmed after patternRightBars; the neckline break is not
-// required for the early setup. A matching second test receives 25 points.
+// DOUBLE TOP / DOUBLE BOTTOM — CONFIRMED PATTERN CONTRIBUTION
+// A matching second pivot contributes to the score. It cannot bypass trend
+// filters or generate a separate early call.
 // ─────────────────────────────────────────────────────────────────────────────
 pHigh = ta.pivothigh(high, pivotLen, patternRightBars)
 pLow = ta.pivotlow(low, pivotLen, patternRightBars)
@@ -169,8 +169,6 @@ if not na(pLow)
 
 doubleTopActive = not na(doubleTopBar) and bar_index - doubleTopBar <= patternRightBars + 3
 doubleBottomActive = not na(doubleBottomBar) and bar_index - doubleBottomBar <= patternRightBars + 3
-doubleTopReject = doubleTopActive and close < open and close < ema9
-doubleBottomReject = doubleBottomActive and close > open and close > ema9
 doubleTopConfirmed = not na(doubleTopNeck) and close < doubleTopNeck and close[1] >= doubleTopNeck
 doubleBottomConfirmed = not na(doubleBottomNeck) and close > doubleBottomNeck and close[1] <= doubleBottomNeck
 
@@ -224,8 +222,8 @@ shortScore = math.min(100, rawShortScore + (crtBearValid ? 15 : 0))
 // Grades requested: A− 80–84, A 85–89, A+ 90–100. Alert threshold defaults to 80.
 longGrade = longScore >= 90 ? "A+" : longScore >= 85 ? "A" : longScore >= 80 ? "A-" : "—"
 shortGrade = shortScore >= 90 ? "A+" : shortScore >= 85 ? "A" : shortScore >= 80 ? "A-" : "—"
-longSetup = chartOK and longScore >= minAlertScore and longReject and (longTrendOK or doubleBottomReject or crtBullValid) and fibLongOK
-shortSetup = chartOK and shortScore >= minAlertScore and shortReject and (shortTrendOK or doubleTopReject or crtBearValid) and fibShortOK
+longSetup = barstate.isconfirmed and chartOK and longScore >= minAlertScore and longReject and longTrendOK and fibLongOK
+shortSetup = barstate.isconfirmed and chartOK and shortScore >= minAlertScore and shortReject and shortTrendOK and fibShortOK
 
 // ─────────────────────────────────────────────────────────────────────────────
 // GUIDANCE LEVELS: structure stop, 1R scale-out, 2R final target.
@@ -273,10 +271,6 @@ plotshape(longSetup, title="A-grade long setup", style=shape.labelup, location=l
 plotshape(shortSetup, title="A-grade short setup", style=shape.labeldown, location=location.abovebar, color=color.red, text="SHORT", textcolor=color.white)
 plotshape(doubleBottomConfirmed, title="Double bottom neckline confirmed", style=shape.triangleup, location=location.belowbar, color=color.green, text="DB CONF")
 plotshape(doubleTopConfirmed, title="Double top neckline confirmed", style=shape.triangledown, location=location.abovebar, color=color.maroon, text="DT CONF")
-if showPatternLabels and doubleBottomReject
-    label.new(bar_index, low, "DOUBLE BOTTOM\nEARLY LONG", style=label.style_label_up, color=color.lime, textcolor=color.black)
-if showPatternLabels and doubleTopReject
-    label.new(bar_index, high, "DOUBLE TOP\nEARLY SHORT", style=label.style_label_down, color=color.red, textcolor=color.white)
 
 var table dash = table.new(position.top_right, 2, 7, border_width=1)
 if barstate.islast and showDashboard
@@ -297,8 +291,6 @@ if barstate.islast and showDashboard
 
 alertcondition(longSetup, "NQ Signal Pro — A-grade LONG", "A-grade LONG setup on {{ticker}} ({{interval}}). Review entry, stop and targets on chart. Manual execution only.")
 alertcondition(shortSetup, "NQ Signal Pro — A-grade SHORT", "A-grade SHORT setup on {{ticker}} ({{interval}}). Review entry, stop and targets on chart. Manual execution only.")
-alertcondition(doubleBottomReject, "Early Double Bottom — Bullish", "Early double-bottom rejection on {{ticker}} ({{interval}}); neckline break is not required.")
-alertcondition(doubleTopReject, "Early Double Top — Bearish", "Early double-top rejection on {{ticker}} ({{interval}}); neckline break is not required.")
 alertcondition(doubleBottomConfirmed, "Double Bottom — Neckline Confirmed", "Double-bottom neckline break on {{ticker}} ({{interval}}).")
 alertcondition(doubleTopConfirmed, "Double Top — Neckline Confirmed", "Double-top neckline break on {{ticker}} ({{interval}}).")
 alertcondition(crtBullValid, "CRT — Bullish", "Bullish CRT sweep/reclaim/MSS/FVG setup on {{ticker}} ({{interval}}).")
