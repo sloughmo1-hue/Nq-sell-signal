@@ -113,10 +113,11 @@ function buildReactionStats(rows){
  rows.filter(r=>r.index==='Nasdaq 100').forEach(r=>{(grouped[r.release]??=[]).push(r)});
  const out={};
  Object.entries(grouped).forEach(([key,arr])=>{
-  const moves5=arr.map(r=>Number(r.move_5m_pct)).filter(Number.isFinite);
-  const moves30=arr.map(r=>Number(r.move_30m_pct)).filter(Number.isFinite);
-  const moves60=arr.map(r=>Number(r.move_60m_pct)).filter(Number.isFinite);
-  const ranges=arr.map(r=>Number(r.range_30m_pct)).filter(Number.isFinite);
+  const values=field=>arr.map(r=>r[field]!==''?Number(r[field]):null).filter(v=>v!==null&&Number.isFinite(v));
+  const moves5=values('move_5m_pct');
+  const moves30=values('move_30m_pct');
+  const moves60=values('move_60m_pct');
+  const ranges=values('range_30m_pct');
   const holds=arr.map(r=>r.first_5m_held_to_close).filter(v=>v==='0'||v==='1').map(Number);
   const pctUp=a=>a.length?100*a.filter(v=>v>0).length/a.length:null;
   out[key]={count:arr.length,up5:pctUp(moves5),up30:pctUp(moves30),up60:pctUp(moves60),med5:median(moves5),med30:median(moves30),med60:median(moves60),range30:median(ranges),held:holds.length?100*holds.reduce((a,b)=>a+b,0)/holds.length:null,from:arr[0].release_date,to:arr[arr.length-1].release_date};
@@ -141,7 +142,7 @@ function historicalStory(ev,stats,history){
  let impact='Before the number comes out, history gives us a volatility guide, not a reliable direction call.';
  if(current!==null&&baseline!==null){
   const delta=current-baseline, tolerance=Math.max(Math.abs(baseline)*0.01,0.00001);
-  surpriseText='Actual '+ev.actual+' versus a simple average of the last '+lastThree.length+' releases ('+nfmt(baseline,3)+'). '+(Math.abs(delta)<=tolerance?'That is close to the recent average.':delta>0?'That is above the recent average.':'That is below the recent average.')+' This is not a comparison with Wall Street consensus.';
+  surpriseText='Actual '+ev.actual+' versus a simple average of the last '+lastThree.length+' releases ('+nfmt(baseline,3)+' '+(ev.unit||'')+'). '+(Math.abs(delta)<=tolerance?'That is close to the recent average.':delta>0?'That is above the recent average.':'That is below the recent average.')+' This is not a comparison with Wall Street consensus.';
   if(/cpi|pce|ppi/i.test(label))impact=delta>tolerance?'Hotter than its recent baseline can put upward pressure on rate expectations and weigh on NQ. Watch yields and the dollar.':delta< -tolerance?'Cooler than its recent baseline can ease rate pressure and support NQ. Confirm with yields and price action.':'Near its recent baseline: the first reaction may be mixed; watch the details.';
   else if(/payroll|employment|jobs|jolts/i.test(label))impact='A stronger labour reading can support growth but also lift rate expectations; a weaker reading can ease rate pressure but raise growth fears. NQ reaction is often two-sided.';
   else if(/gdp|retail sales/i.test(label))impact='Stronger growth can help earnings expectations but may also lift yields. Weaker growth can ease rate pressure but create growth worries. Expect a context-dependent reaction.';
@@ -167,7 +168,7 @@ function renderAnalyzer(){
  const sourceWindow=s?'Reaction sample: '+s.count+' Nasdaq-100 observations, '+s.from+' to '+s.to+'.':'';
  out.innerHTML='<div class="marketline"><b>'+esc(ev.eventName)+'</b><span class="pill">'+esc(date)+'</span></div>'+
  '<p><b>In simple terms:</b> '+esc(ev.eventName)+' is one of the scheduled numbers traders watch because it can change expectations about inflation, jobs, growth or interest rates.</p>'+
- '<p><b>Recent-history baseline:</b> '+(story.baseline!==null?nfmt(story.baseline,3)+' (average of the last '+story.lastThree.length+' available readings; not a consensus forecast)':'Not enough comparable actual readings to calculate a baseline.')+'</p>'+
+ '<p><b>Recent-history baseline:</b> '+(story.baseline!==null?nfmt(story.baseline,3)+' '+(ev.unit||'')+' (average of the last '+story.lastThree.length+' available readings; not a consensus forecast)':'Not enough comparable actual readings to calculate a baseline.')+'</p>'+
  '<p><b>Recent readings:</b> '+historyRows+'</p><p><b>Trend:</b> '+esc(story.trend)+'</p>'+
  '<p><b>Actual vs baseline:</b> '+esc(story.surpriseText)+'</p>'+
  '<p><b>Possible NQ impact:</b> '+esc(story.impact)+'</p>'+
