@@ -7,21 +7,21 @@ const cors = {
 };
 function xmlText(value) {
   return String(value || "")
-    .replace(/<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>/g, "$1")
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
     .replace(/<[^>]*>/g, " ")
     .replace(/&amp;/g, "&").replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'").replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">").replace(/&#(\\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-    .replace(/\\s+/g, " ").trim();
+    .replace(/&gt;/g, ">").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/\s+/g, " ").trim();
 }
 function tag(block, name) {
-  const match = block.match(new RegExp("<" + name + "(?:\\\\s[^>]*)?>([\\s\\S]*?)</" + name + ">", "i"));
+  const match = block.match(new RegExp("<" + name + "(?:\\s[^>]*)?>([\\s\\S]*?)</" + name + ">", "i"));
   return match ? xmlText(match[1]) : "";
 }
 function parseFeed(xml) {
-  const blocks = xml.match(/<item(?:\\s[^>]*)?>[\\s\\S]*?<\\/item>/gi) || [];
+  const blocks = xml.match(/<item(?:\s[^>]*)?>[\s\S]*?<\/item>/gi) || [];
   return blocks.slice(0, 8).map(block => {
-    const sourceMatch = block.match(/<source(?:\\s[^>]*)?>([\\s\\S]*?)<\\/source>/i);
+    const sourceMatch = block.match(/<source(?:\s[^>]*)?>([\s\S]*?)<\/source>/i);
     return {
       title: tag(block, "title"),
       url: tag(block, "link"),
@@ -29,7 +29,7 @@ function parseFeed(xml) {
       source: sourceMatch ? xmlText(sourceMatch[1]) : "News result",
       snippet: tag(block, "description").slice(0, 500)
     };
-  }).filter(item => item.title && item.url && /^https?:\\/\\//i.test(item.url));
+  }).filter(item => item.title && item.url && /^https?:\/\//i.test(item.url));
 }
 export default {
   async fetch(request) {
