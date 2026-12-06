@@ -191,26 +191,20 @@ longStop = (crtLongPass and not na(bullSweepPrice) ? bullSweepPrice : ta.lowest(
 shortStop = (crtShortPass and not na(bearSweepPrice) ? bearSweepPrice : ta.highest(high, structureLength)) + stopBufferTicks * tickSize
 longRisk = close - longStop
 shortRisk = shortStop - close
+longSetupValid = longSignal and longRisk > tickSize
+shortSetupValid = shortSignal and shortRisk > tickSize
 var float lastEntry = na
 var float lastStop = na
 var float lastTarget1 = na
 var float lastTarget2 = na
 var string lastDirection = "WAIT"
 var string lastGrade = "—"
-if longSignal and longRisk > tickSize
-    lastEntry := close
-    lastStop := longStop
-    lastTarget1 := close + longRisk * targetOneR
-    lastTarget2 := close + longRisk * targetTwoR
-    lastDirection := "LONG"
-    lastGrade := longGrade
-if shortSignal and shortRisk > tickSize
-    lastEntry := close
-    lastStop := shortStop
-    lastTarget1 := close - shortRisk * targetOneR
-    lastTarget2 := close - shortRisk * targetTwoR
-    lastDirection := "SHORT"
-    lastGrade := shortGrade
+lastEntry := longSetupValid ? close : shortSetupValid ? close : lastEntry
+lastStop := longSetupValid ? longStop : shortSetupValid ? shortStop : lastStop
+lastTarget1 := longSetupValid ? close + longRisk * targetOneR : shortSetupValid ? close - shortRisk * targetOneR : lastTarget1
+lastTarget2 := longSetupValid ? close + longRisk * targetTwoR : shortSetupValid ? close - shortRisk * targetTwoR : lastTarget2
+lastDirection := longSetupValid ? "LONG" : shortSetupValid ? "SHORT" : lastDirection
+lastGrade := longSetupValid ? longGrade : shortSetupValid ? shortGrade : lastGrade
 
 plot(ema9, "EMA 9", color=color.aqua)
 plot(ema20, "EMA 20", color=color.orange)
