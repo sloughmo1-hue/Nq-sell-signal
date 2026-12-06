@@ -125,12 +125,12 @@ pivotBar = bar_index - pivotLength
 topIsMatch = not na(patternHigh) and not na(priorPatternHigh) and not na(priorPatternHighBar) and pivotBar > priorPatternHighBar and pivotBar - priorPatternHighBar <= patternMaxBars and math.abs(patternHigh - priorPatternHigh) <= topTolerance
 bottomIsMatch = not na(patternLow) and not na(priorPatternLow) and not na(priorPatternLowBar) and pivotBar > priorPatternLowBar and pivotBar - priorPatternLowBar <= patternMaxBars and math.abs(patternLow - priorPatternLow) <= bottomTolerance
 
-if topIsMatch
-    doubleTopSignalBar := bar_index
-    doubleTopNeckline := ta.lowest(low, patternMaxBars)[pivotLength]
-if bottomIsMatch
-    doubleBottomSignalBar := bar_index
-    doubleBottomNeckline := ta.highest(high, patternMaxBars)[pivotLength]
+neckLowCandidate = ta.lowest(low, patternMaxBars)[pivotLength]
+neckHighCandidate = ta.highest(high, patternMaxBars)[pivotLength]
+doubleTopSignalBar := topIsMatch ? bar_index : doubleTopSignalBar
+doubleTopNeckline := topIsMatch ? neckLowCandidate : doubleTopNeckline
+doubleBottomSignalBar := bottomIsMatch ? bar_index : doubleBottomSignalBar
+doubleBottomNeckline := bottomIsMatch ? neckHighCandidate : doubleBottomNeckline
 priorPatternHigh := not na(patternHigh) ? patternHigh : priorPatternHigh
 priorPatternHighBar := not na(patternHigh) ? pivotBar : priorPatternHighBar
 priorPatternLow := not na(patternLow) ? patternLow : priorPatternLow
