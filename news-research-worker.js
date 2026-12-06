@@ -35,7 +35,7 @@ export default {
       const xml = await response.text();
       const blocks = xml.match(/<item>[\s\S]*?<\/item>/gi) || [];
       const articles = blocks.slice(0, 8).map(block => {
-        const sourceMatch = block.match(/<source(?:\\s[^>]*)?>([\\s\\S]*?)<\/source>/i);
+        const sourceMatch = block.match(/<source(?:\s[^>]*)?>([\s\S]*?)<\/source>/i);
         return {
           title: tag(block, "title"),
           url: tag(block, "link"),
