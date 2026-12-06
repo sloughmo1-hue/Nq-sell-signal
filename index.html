@@ -248,25 +248,55 @@ loadAutoNews();setInterval(loadAutoNews,5*60*1000);
 let forecastEvents=[],forecastStats={},forecastSelected=null;
 function forecastKey(name){const n=String(name||'').toLowerCase();if(/consumer price|\\bcpi\\b/.test(n))return'cpi';if(/producer price|\\bppi\\b/.test(n))return'ppi';if(/nonfarm|employment situation|payroll/.test(n))return'nfp';if(/jolts|job openings/.test(n))return'jolts';if(/fomc|fed.*rate decision/.test(n))return'fomc';if(/gross domestic product|\\bgdp\\b/.test(n))return'gdp';if(/personal income and outlays|\\bpce\\b/.test(n))return'core_pce';if(/retail sales/.test(n))return'retail_sales';return''}
 function escForecast(v){return String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function forecastClass(st){if(!st||st.count<10||!Number.isFinite(st.up30))return'mixed';if(st.up30>=58)return'bull';if(st.up30<=42)return'bear';return'mixed'}
+function forecastAssessment(e,st){
+ const actual=numValue(e.actual),consensus=numValue(e.forecast),key=forecastKey(e.eventName),hasResult=e.actual!==null&&e.actual!==undefined&&e.actual!==''&&e.forecast!==null&&e.forecast!==undefined&&e.forecast!=='';
+ let direction='mixed',label='🟡 NOT SURE / WAIT',reason='No verified actual-versus-consensus surprise is available. Before the release, the historical reaction is context only; it cannot tell us whether the number will beat or miss expectations.';
+ let surprise='Waiting for actual result and a published consensus forecast.';
+ if(hasResult&&actual!==null&&consensus!==null){
+  const diff=actual-consensus,scale=Math.max(Math.abs(consensus),1),threshold=scale*0.0005;
+  if(Math.abs(diff)<=threshold){surprise='Actual is approximately in line with consensus.';reason='The release is close to expectations. NQ may react to details, revisions, Treasury yields and positioning instead.'}
+  else if(['cpi','ppi','core_pce'].includes(key)){
+   direction=diff<0?'bull':'bear';label=direction==='bull'?'🟢 BULLISH NQ LEAN':'🔴 BEARISH NQ LEAN';
+   surprise=diff<0?'Inflation came in below consensus.':'Inflation came in above consensus.';
+   reason=diff<0?'A cooler inflation surprise can reduce expected rate pressure and support NQ, if Treasury yields confirm.':'A hotter inflation surprise can lift rate expectations and weigh on NQ, if Treasury yields confirm.';
+  }else if(key==='fomc'){
+   direction=diff<0?'bull':'bear';label=direction==='bull'?'🟢 DOVISH-RATE SURPRISE':'🔴 HAWKISH-RATE SURPRISE';
+   surprise=diff<0?'The reported rate is below consensus.':'The reported rate is above consensus.';
+   reason=diff<0?'A lower-than-expected policy rate can support growth-sensitive technology shares; check the statement and Fed guidance.':'A higher-than-expected policy rate can pressure technology valuations; check the statement and Fed guidance.';
+  }else{
+   surprise=diff>0?'Actual came in above consensus.':'Actual came in below consensus.';
+   reason='The surprise is real, but stronger or weaker growth and labour data can push NQ in opposite directions through earnings expectations and interest-rate expectations. Treat the first reaction as mixed until yields and price confirm.';
+  }
+ }
+ const history=st?('In '+st.count+' historical Nasdaq-100 observations, the 30-minute move was positive '+nfmt(st.up30,0)+'% of the time and negative '+nfmt(st.down30,0)+'% of the time. Median 30-minute move '+(st.med30>0?'+':'')+nfmt(st.med30,3)+'%; median 30-minute range '+nfmt(st.range30,3)+'%.'):'No matching historical sample is available.';
+ const sample=st?(st.count>=30?'Larger sample':st.count>=10?'Limited sample':'Very small sample'):'No sample';
+ return {direction,label,reason,surprise,history,sample,stats:st,hasSurprise:hasResult&&actual!==null&&consensus!==null};
+}
 function forecastRenderDetail(){
- const e=forecastSelected;if(!e)return;const st=forecastStats[forecastKey(e.eventName)],bias=forecastClass(st),past=Date.parse(e.scheduledAt)<Date.now();
- const dir=bias==='bull'?'🟢 BULLISH NQ':bias==='bear'?'🔴 BEARISH NQ':'🟡 NOT SURE / MIXED';
+ const e=forecastSelected;if(!e)return;
+ const st=forecastStats[forecastKey(e.eventName)],assessment=forecastAssessment(e,st),past=Date.parse(e.scheduledAt)<Date.now();
  const date=new Intl.DateTimeFormat('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/New_York',timeZoneName:'short'}).format(new Date(e.scheduledAt));
  const impact=String(e.importance||'').toLowerCase()==='high'?'High':String(e.importance||'').toLowerCase()==='med'?'Medium':'Low';
- const why=bias==='bull'?'Similar releases were followed by an NQ-proxy rise more often in this sample. This is an unconditional historical tendency, not proof this release will be bullish.':bias==='bear'?'Similar releases were followed by an NQ-proxy decline more often in this sample. This is an unconditional historical tendency, not proof this release will be bearish.':'The historical sample is too small or too balanced to show a useful directional edge.';
- const hist=st?'Historical NQ proxy: '+st.up30.toFixed(1)+'% rose, '+Number(st.down30).toFixed(1)+'% fell after similar releases. Average 30-minute move '+(st.avg30>0?'+':'')+Number(st.avg30).toFixed(3)+'%; median 30-minute move '+(st.med30>0?'+':'')+Number(st.med30).toFixed(3)+'%; typical 30-minute range '+Number(st.range30).toFixed(3)+'%. Sample: '+st.count+' observations ('+st.from+' to '+st.to+').':'No matching historical sample is available.';
- const actual=e.actual!==null&&e.actual!==undefined&&e.actual!==''?'Actual '+e.actual+' '+(e.unit||'')+'; previous '+(e.previous??'not supplied')+'. Consensus is not published by this source, so surprise vs expectations cannot be measured.':'No actual result published yet.';
- const badgeColor=bias==='bull'?'#20a879':bias==='bear'?'#d94d63':'#9b8129';
- $('forecastDetail').style.background=bias==='bull'?'#123b32':bias==='bear'?'#421f2a':'#3c351d';
+ const badgeColor=assessment.direction==='bull'?'#20a879':assessment.direction==='bear'?'#d94d63':'#9b8129';
+ $('forecastDetail').style.background=assessment.direction==='bull'?'#123b32':assessment.direction==='bear'?'#421f2a':'#3c351d';
  $('forecastDetail').style.borderColor=badgeColor;
- $('forecastDetail').innerHTML='<div class="marketline"><b>'+escForecast(e.eventName)+'</b><span class="pill">'+date+'</span></div><h2 style="margin:14px 0;color:white">'+dir+'</h2><p><b>Confidence:</b> Low &nbsp; <b>Expected impact:</b> '+impact+'</p><p><b>Why:</b> '+why+'</p><p><b>Historical pattern:</b> '+hist+'</p><p><b>Previous:</b> '+escForecast(e.previous)+' · <b>Consensus:</b> '+escForecast(e.forecast??'Not published')+' · <b>Actual:</b> '+escForecast(e.actual??'Pending')+'</p><p><b>Actual release check:</b> '+escForecast(actual)+'</p><p><b>Current conditions:</b> NQ live trend, 2-year Treasury yield and Fed-funds futures are not connected. That prevents a stronger forecast. '+(past?'Event has passed; compare the actual release with NQ price action.':'Wait for the actual number and confirm with NQ price action.')+'</p><p class="small muted">Historical percentages describe past moves, not the probability of the next move. The dataset does not separate reactions by above/below-consensus surprises.</p>';
+ const hist=st?assessment.history+' Sample period: '+st.from+' to '+st.to+'.':'No matching historical sample is available.';
+ const actual=e.actual!==null&&e.actual!==undefined&&e.actual!==''?escForecast(e.actual)+' '+escForecast(e.unit||''):'Pending';
+ const consensus=e.forecast!==null&&e.forecast!==undefined&&e.forecast!==''?escForecast(e.forecast):'Not published by this calendar feed';
+ const previous=e.previous!==null&&e.previous!==undefined&&e.previous!==''?escForecast(e.previous):'Not supplied';
+ const caveat=assessment.hasSurprise?'This is a first-pass interpretation of the surprise, not a trade signal. Check revisions, event details, Treasury yields and NQ price confirmation.':'The calendar feed does not provide a verified consensus for this event, so the app will not invent a beat/miss or force a bullish/bearish call.';
+ $('forecastDetail').innerHTML='<div class="marketline"><b>'+escForecast(e.eventName)+'</b><span class="pill">'+date+'</span></div><h2 style="margin:14px 0;color:white">'+assessment.label+'</h2><p><b>Confidence:</b> Cautious · <b>Importance:</b> '+impact+' · <b>Historical sample:</b> '+assessment.sample+'</p><p><b>What the data says:</b> '+assessment.surprise+'</p><p><b>Why this may matter for NQ:</b> '+assessment.reason+'</p><p><b>Historical reaction (separate from forecast):</b> '+hist+'</p><p><b>Previous:</b> '+previous+' · <b>Consensus:</b> '+consensus+' · <b>Actual:</b> '+actual+'</p><p><b>What to watch:</b> '+caveat+' '+(past?'This event time has passed.':'Wait for the release; avoid guessing the result.')+'</p><p class="small muted">Historical percentages describe the sample, not the probability of the next move. The history file records unconditional post-release moves; it does not connect surprise size to the direction of NQ. No live NQ trend, Treasury yields or Fed-funds futures are connected.</p>';
 }
 function forecastRenderList(){
  const root=$('forecastList'),events=forecastEvents.filter(e=>e.scheduledAt).sort((a,b)=>Date.parse(a.scheduledAt)-Date.parse(b.scheduledAt));
  if(!events.length){root.textContent='No events returned by the calendar.';return}
- root.innerHTML=events.map((e,i)=>{const st=forecastStats[forecastKey(e.eventName)],b=forecastClass(st),past=Date.parse(e.scheduledAt)<Date.now(),label=b==='bull'?'🟢 BULLISH NQ':b==='bear'?'🔴 BEARISH NQ':'🟡 NOT SURE / MIXED',date=new Intl.DateTimeFormat('en-US',{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/New_York',timeZoneName:'short'}).format(new Date(e.scheduledAt));const colors=b==='bull'?{bg:'#123b32',border:'#29bd87',tag:'#20a879'}:b==='bear'?{bg:'#421f2a',border:'#e05c70',tag:'#d94d63'}:{bg:'#3c351d',border:'#b99b3c',tag:'#9b8129'};
-  return '<button type="button" data-fidx="'+i+'" style="display:block;width:100%;text-align:left;background:'+colors.bg+';border:2px solid '+colors.border+';margin:9px 0;padding:14px;border-radius:12px;color:#f5f7fb"><div class="marketline"><b style="font-size:15px">'+escForecast(e.eventName)+'</b><span style="display:inline-block;background:'+colors.tag+';color:white;font-weight:800;font-size:12px;padding:7px 11px;border-radius:20px">'+label+'</span></div><div style="color:#c2cedd;font-size:12px;margin-top:7px">'+date+' · '+String(e.importance||'unknown').toUpperCase()+' importance · '+(past?'Released':'Upcoming')+'</div><div style="color:#dbe5f1;font-size:12px;margin-top:6px">Previous: '+escForecast(e.previous)+' · Forecast: '+escForecast(e.forecast??'Not published')+' · Actual: '+escForecast(e.actual??'Pending')+'</div></button>'}).join('');
+ root.innerHTML=events.map((e,i)=>{
+  const st=forecastStats[forecastKey(e.eventName)],assessment=forecastAssessment(e,st),past=Date.parse(e.scheduledAt)<Date.now();
+  const date=new Intl.DateTimeFormat('en-US',{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/New_York',timeZoneName:'short'}).format(new Date(e.scheduledAt));
+  const colors=assessment.direction==='bull'?{bg:'#123b32',border:'#29bd87',tag:'#20a879'}:assessment.direction==='bear'?{bg:'#421f2a',border:'#e05c70',tag:'#d94d63'}:{bg:'#242f40',border:'#71839d',tag:'#52657e'};
+  const hist=st?'History: '+nfmt(st.up30,0)+'% up over '+st.count+' events':'History sample unavailable';
+  return '<button type="button" data-fidx="'+i+'" style="display:block;width:100%;text-align:left;background:'+colors.bg+';border:2px solid '+colors.border+';margin:9px 0;padding:14px;border-radius:12px;color:#f5f7fb"><div class="marketline"><b style="font-size:15px">'+escForecast(e.eventName)+'</b><span style="display:inline-block;background:'+colors.tag+';color:white;font-weight:800;font-size:12px;padding:7px 11px;border-radius:20px">'+assessment.label+'</span></div><div style="color:#c2cedd;font-size:12px;margin-top:7px">'+date+' · '+String(e.importance||'unknown').toUpperCase()+' importance · '+(past?'Released':'Upcoming')+'</div><div style="color:#dbe5f1;font-size:12px;margin-top:6px">'+hist+' · Previous: '+escForecast(e.previous)+' · Consensus: '+escForecast(e.forecast??'Not supplied')+' · Actual: '+escForecast(e.actual??'Pending')+'</div></button>';
+ }).join('');
  root.querySelectorAll('[data-fidx]').forEach(b=>b.addEventListener('click',()=>{forecastSelected=events[Number(b.dataset.fidx)];forecastRenderDetail()}));
  if(!forecastSelected)forecastSelected=events.find(e=>Date.parse(e.scheduledAt)>=Date.now())||events[0];forecastRenderDetail();
 }
