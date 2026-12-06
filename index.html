@@ -82,6 +82,7 @@
 <p class="muted">A simple NQ event outlook using the published US calendar and measured Nasdaq-100 reactions to similar releases. Select an event for its detailed breakdown.</p>
 <div class="marketline"><span id="forecastStatus" class="pill yellow">Loading calendar and history…</span><button id="forecastRefresh" type="button">Refresh forecast</button></div>
 <div id="forecastList" style="margin-top:12px"><p class="muted">Loading upcoming events…</p></div><div id="forecastDetail" class="notice" style="margin-top:14px">Choose an event to see its forecast.</div>
+<div id="researchPanel" class="notice" style="margin-top:14px"><div class="marketline"><b>🌐 Internet News Research</b><button id="researchRefresh" type="button">Research selected event</button></div><p id="researchStatus" class="small">Research service is not connected yet. Deploy the included free Worker and add its URL to enable live headlines.</p><div id="researchResults" class="small">News headlines and source links will appear here after the research service is connected.</div></div>
 <p class="feednote">Data: <a href="https://xoomar.com/markets/api/calendar" target="_blank" rel="noopener">XOOMAR / official US agency schedules</a> and <a href="https://github.com/trafice/us-release-reactions" target="_blank" rel="noopener">TradingCipher historical Nasdaq-100 release reactions</a>. This calendar does not publish Wall Street consensus. NQ live price, Treasury-yield trend and real-time Fed-funds futures are not connected, so forecasts are cautious historical tendencies, not validated predictions.</p></section>
 <section class="card" id="nq"><div class="section-kicker">Futures workspace</div><h2>NQ market status</h2><div class="status">MANUAL PLANNING</div><p class="muted">NQ live data is not connected to this dashboard. Your Apex-connected TradingView chart remains separate.</p><p>Instrument: <b>NQ · Nasdaq futures</b></p><p>Data connection: <b style="color:#ff6878">Not connected</b></p></section>
 <section class="card"><div class="section-kicker">Pre-trade checklist</div><h2>Manual NQ confluence checklist</h2><div class="checks"><label><input type="checkbox">15-minute trend supports direction</label><label><input type="checkbox">5-minute structure confirmation</label><label><input type="checkbox">1-minute entry confirmation</label><label><input type="checkbox">Reaction at key level / Fibonacci zone</label><label><input type="checkbox">VWAP and EMA alignment</label><label><input type="checkbox">Clear stop and target</label></div><p id="score" class="muted">0 / 6 checked — not a probability or signal score.</p></section>
@@ -246,6 +247,8 @@ loadAutoNews();setInterval(loadAutoNews,5*60*1000);
 
 
 let forecastEvents=[],forecastStats={},forecastSelected=null;
+const ECONOMIC_RESEARCH_API=''; // Paste your deployed Cloudflare Worker URL here after deployment.
+let researchRequestId=0;
 function forecastKey(name){const n=String(name||'').toLowerCase();if(/consumer price|\\bcpi\\b/.test(n))return'cpi';if(/producer price|\\bppi\\b/.test(n))return'ppi';if(/nonfarm|employment situation|payroll/.test(n))return'nfp';if(/jolts|job openings/.test(n))return'jolts';if(/fomc|fed.*rate decision/.test(n))return'fomc';if(/gross domestic product|\\bgdp\\b/.test(n))return'gdp';if(/personal income and outlays|\\bpce\\b/.test(n))return'core_pce';if(/retail sales/.test(n))return'retail_sales';return''}
 function escForecast(v){return String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function forecastAssessment(e,st){
@@ -272,6 +275,34 @@ function forecastAssessment(e,st){
  const sample=st?(st.count>=30?'Larger sample':st.count>=10?'Limited sample':'Very small sample'):'No sample';
  return {direction,label,reason,surprise,history,sample,stats:st,hasSurprise:hasResult&&actual!==null&&consensus!==null};
 }
+function historicalOutlook(st){
+ if(!st)return {label:'HISTORICAL SAMPLE UNAVAILABLE',tone:'mixed'};
+ if(st.up30>=58)return {label:'HISTORICAL BULLISH TILT',tone:'bull'};
+ if(st.down30>=58)return {label:'HISTORICAL BEARISH TILT',tone:'bear'};
+ return {label:'HISTORICAL MIXED / NO CLEAR EDGE',tone:'mixed'};
+}
+function renderResearchArticles(data){
+ const root=$('researchResults'),status=$('researchStatus');
+ const articles=Array.isArray(data.articles)?data.articles:[];
+ if(!articles.length){status.textContent='No recent matching headlines were returned. Try again later.';root.textContent='No articles found for this event.';return}
+ status.textContent='Found '+articles.length+' recent headlines · '+(data.researchedAt?new Date(data.researchedAt).toLocaleString():'just now')+'. Headline tone is a rough screening aid, not a verified market forecast.';
+ root.innerHTML=articles.map(a=>'<div style="padding:10px 0;border-top:1px solid #3b4a60"><b>'+escForecast(a.title)+'</b><div class="muted" style="margin:4px 0">'+escForecast(a.source||'News source')+' · '+escForecast(a.publishedAt||'Publication time unavailable')+'</div><div>'+escForecast(a.snippet||'')+'</div><a href="'+escForecast(a.url)+'" target="_blank" rel="noopener">Open original source</a></div>').join('');
+}
+async function researchSelectedEvent(){
+ const status=$('researchStatus'),root=$('researchResults'),event=forecastSelected;
+ if(!event){status.textContent='Select an economic event first.';return}
+ if(!ECONOMIC_RESEARCH_API){status.textContent='Research service not connected yet. The Worker file is in your GitHub repository; deploy it on Cloudflare, then paste its URL into ECONOMIC_RESEARCH_API in index.html.';root.textContent='No live web research has been run. Historical outlook remains available below.';return}
+ const requestId=++researchRequestId;
+ status.textContent='Searching recent headlines about '+event.eventName+'…';root.textContent='Gathering recent news and source links…';
+ try{
+  const url=ECONOMIC_RESEARCH_API.replace(/\/$/,'')+'/research?event='+encodeURIComponent(event.eventName)+'&period='+encodeURIComponent(event.periodLabel||'');
+  const response=await fetch(url,{cache:'no-store'});
+  if(!response.ok)throw new Error('Research service returned HTTP '+response.status);
+  const data=await response.json();
+  if(requestId!==researchRequestId)return;
+  renderResearchArticles(data);
+ }catch(err){if(requestId===researchRequestId){status.textContent='Research could not load: '+err.message;root.textContent='Check that the Worker is deployed and its URL is correct.'}}
+}
 function forecastRenderDetail(){
  const e=forecastSelected;if(!e)return;
  const st=forecastStats[forecastKey(e.eventName)],assessment=forecastAssessment(e,st),past=Date.parse(e.scheduledAt)<Date.now();
@@ -281,11 +312,12 @@ function forecastRenderDetail(){
  $('forecastDetail').style.background=assessment.direction==='bull'?'#123b32':assessment.direction==='bear'?'#421f2a':'#3c351d';
  $('forecastDetail').style.borderColor=badgeColor;
  const hist=st?assessment.history+' Sample period: '+st.from+' to '+st.to+'.':'No matching historical sample is available.';
+ const histBias=historicalOutlook(st);
  const actual=e.actual!==null&&e.actual!==undefined&&e.actual!==''?escForecast(e.actual)+' '+escForecast(e.unit||''):'Pending';
  const consensus=e.forecast!==null&&e.forecast!==undefined&&e.forecast!==''?escForecast(e.forecast):'Not published by this calendar feed';
  const previous=e.previous!==null&&e.previous!==undefined&&e.previous!==''?escForecast(e.previous):'Not supplied';
  const caveat=assessment.hasSurprise?'This is a first-pass interpretation of the surprise, not a trade signal. Check revisions, event details, Treasury yields and NQ price confirmation.':'The calendar feed does not provide a verified consensus for this event, so the app will not invent a beat/miss or force a bullish/bearish call.';
- $('forecastDetail').innerHTML='<div class="marketline"><b>'+escForecast(e.eventName)+'</b><span class="pill">'+date+'</span></div><h2 style="margin:14px 0;color:white">'+assessment.label+'</h2><p><b>Confidence:</b> Cautious · <b>Importance:</b> '+impact+' · <b>Historical sample:</b> '+assessment.sample+'</p><p><b>What the data says:</b> '+assessment.surprise+'</p><p><b>Why this may matter for NQ:</b> '+assessment.reason+'</p><p><b>Historical reaction (separate from forecast):</b> '+hist+'</p><p><b>Previous:</b> '+previous+' · <b>Consensus:</b> '+consensus+' · <b>Actual:</b> '+actual+'</p><p><b>What to watch:</b> '+caveat+' '+(past?'This event time has passed.':'Wait for the release; avoid guessing the result.')+'</p><p class="small muted">Historical percentages describe the sample, not the probability of the next move. The history file records unconditional post-release moves; it does not connect surprise size to the direction of NQ. No live NQ trend, Treasury yields or Fed-funds futures are connected.</p>';
+ $('forecastDetail').innerHTML='<div class="marketline"><b>'+escForecast(e.eventName)+'</b><span class="pill">'+date+'</span></div><h2 style="margin:14px 0;color:white">'+assessment.label+'</h2><p><b>Historical bullish/bearish outlook:</b> '+histBias.label+' · Bullish reactions '+(st?nfmt(st.up30,0)+'%':'—')+' · Bearish reactions '+(st?nfmt(st.down30,0)+'%':'—')+' · '+(st?st.count+' releases':'No sample')+'</p><p><b>Confidence:</b> Cautious · <b>Importance:</b> '+impact+' · <b>Historical sample:</b> '+assessment.sample+'</p><p><b>What the data says:</b> '+assessment.surprise+'</p><p><b>Why this may matter for NQ:</b> '+assessment.reason+'</p><p><b>Historical reaction (separate from forecast):</b> '+hist+'</p><p><b>Previous:</b> '+previous+' · <b>Consensus:</b> '+consensus+' · <b>Actual:</b> '+actual+'</p><p><b>What to watch:</b> '+caveat+' '+(past?'This event time has passed.':'Wait for the release; avoid guessing the result.')+'</p><p class="small muted">Historical percentages describe the sample, not the probability of the next move. The history file records unconditional post-release moves; it does not connect surprise size to the direction of NQ. No live NQ trend, Treasury yields or Fed-funds futures are connected.</p>';
 }
 function forecastRenderList(){
  const root=$('forecastList'),events=forecastEvents.filter(e=>e.scheduledAt).sort((a,b)=>Date.parse(a.scheduledAt)-Date.parse(b.scheduledAt));
@@ -294,10 +326,10 @@ function forecastRenderList(){
   const st=forecastStats[forecastKey(e.eventName)],assessment=forecastAssessment(e,st),past=Date.parse(e.scheduledAt)<Date.now();
   const date=new Intl.DateTimeFormat('en-US',{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/New_York',timeZoneName:'short'}).format(new Date(e.scheduledAt));
   const colors=assessment.direction==='bull'?{bg:'#123b32',border:'#29bd87',tag:'#20a879'}:assessment.direction==='bear'?{bg:'#421f2a',border:'#e05c70',tag:'#d94d63'}:{bg:'#242f40',border:'#71839d',tag:'#52657e'};
-  const hist=st?'History: '+nfmt(st.up30,0)+'% up over '+st.count+' events':'History sample unavailable';
+  const hist=st?historicalOutlook(st).label+': '+nfmt(st.up30,0)+'% bullish / '+nfmt(st.down30,0)+'% bearish across '+st.count+' events':'History sample unavailable';
   return '<button type="button" data-fidx="'+i+'" style="display:block;width:100%;text-align:left;background:'+colors.bg+';border:2px solid '+colors.border+';margin:9px 0;padding:14px;border-radius:12px;color:#f5f7fb"><div class="marketline"><b style="font-size:15px">'+escForecast(e.eventName)+'</b><span style="display:inline-block;background:'+colors.tag+';color:white;font-weight:800;font-size:12px;padding:7px 11px;border-radius:20px">'+assessment.label+'</span></div><div style="color:#c2cedd;font-size:12px;margin-top:7px">'+date+' · '+String(e.importance||'unknown').toUpperCase()+' importance · '+(past?'Released':'Upcoming')+'</div><div style="color:#dbe5f1;font-size:12px;margin-top:6px">'+hist+' · Previous: '+escForecast(e.previous)+' · Consensus: '+escForecast(e.forecast??'Not supplied')+' · Actual: '+escForecast(e.actual??'Pending')+'</div></button>';
  }).join('');
- root.querySelectorAll('[data-fidx]').forEach(b=>b.addEventListener('click',()=>{forecastSelected=events[Number(b.dataset.fidx)];forecastRenderDetail()}));
+ root.querySelectorAll('[data-fidx]').forEach(b=>b.addEventListener('click',()=>{forecastSelected=events[Number(b.dataset.fidx)];forecastRenderDetail();researchSelectedEvent()}));
  if(!forecastSelected)forecastSelected=events.find(e=>Date.parse(e.scheduledAt)>=Date.now())||events[0];forecastRenderDetail();
 }
 async function forecastFetchWithTimeout(url,ms){
@@ -343,7 +375,7 @@ async function loadEconomicForecast(){
   status.textContent+=(calendarResult.status==='fulfilled'?' · ':'')+'Historical analysis unavailable ('+reason+'); event list can still load.';
  }
 }
-$('forecastRefresh').addEventListener('click',loadEconomicForecast);loadEconomicForecast();setInterval(loadEconomicForecast,15*60*1000);
+$('forecastRefresh').addEventListener('click',loadEconomicForecast);$('researchRefresh').addEventListener('click',researchSelectedEvent);loadEconomicForecast();setInterval(loadEconomicForecast,15*60*1000);
 
 const boxes=[...document.querySelectorAll('.checks input')];
 function score(){let n=boxes.filter(x=>x.checked).length;$('score').textContent=n+' / 6 checked — not a probability or signal score.'}
