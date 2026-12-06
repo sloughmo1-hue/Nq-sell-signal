@@ -1,0 +1,147 @@
+//@version=6
+strategy("NQ Signal Pro — A+ Backtest", overlay=true, pyramiding=0,
+     initial_capital=50000,
+     commission_type=strategy.commission.cash_per_contract, commission_value=2.50,
+     slippage=2, calc_on_order_fills=true, process_orders_on_close=true)
+
+// NQ Signal Pro starter backtest.
+// Apply to a 1-minute NQ chart. Simulation only: this script sends no live orders.
+
+fastLen = input.int(9, "EMA fast", minval=1)
+ema20Len = input.int(20, "EMA 20", minval=1)
+ema50Len = input.int(50, "EMA 50", minval=1)
+ema100Len = input.int(100, "EMA 100", minval=1)
+ema200Len = input.int(200, "EMA 200", minval=1)
+pivotLen = input.int(5, "Swing pivot length", minval=2)
+structureLen = input.int(10, "Structure lookback", minval=2)
+volumeLen = input.int(20, "Volume average length", minval=1)
+volumeMult = input.float(1.0, "Minimum volume vs average", minval=0.1, step=0.1)
+minScore = input.int(90, "Minimum setup score", minval=50, maxval=100)
+stopBufferTicks = input.int(2, "Stop buffer (ticks)", minval=0)
+target1R = input.float(1.0, "First target (R)", minval=0.25, step=0.25)
+target2R = input.float(2.0, "Final target (R)", minval=0.5, step=0.25)
+
+isOneMinute = timeframe.isminutes and timeframe.multiplier == 1
+tick = syminfo.mintick
+
+ema9 = ta.ema(close, fastLen)
+ema20 = ta.ema(close, ema20Len)
+ema50 = ta.ema(close, ema50Len)
+ema100 = ta.ema(close, ema100Len)
+ema200 = ta.ema(close, ema200Len)
+vwapValue = ta.vwap(hlc3)
+volAvg = ta.sma(volume, volumeLen)
+volumeOK = volume > volAvg * volumeMult
+
+// Higher-timeframe trend filters; values use completed 5m/15m bars.
+[close5, e20_5, e50_5, e200_5] = request.security(syminfo.tickerid, "5", [close[1], ta.ema(close, 20)[1], ta.ema(close, 50)[1], ta.ema(close, 200)[1]], lookahead=barmerge.lookahead_on)
+[close15, e20_15, e50_15, e200_15] = request.security(syminfo.tickerid, "15", [close[1], ta.ema(close, 20)[1], ta.ema(close, 50)[1], ta.ema(close, 200)[1]], lookahead=barmerge.lookahead_on)
+
+bull5 = close5 > e20_5 and e20_5 > e50_5 and e50_5 > e200_5
+bear5 = close5 < e20_5 and e20_5 < e50_5 and e50_5 < e200_5
+bull15 = close15 > e20_15 and e20_15 > e50_15 and e50_15 > e200_15
+bear15 = close15 < e20_15 and e20_15 < e50_15 and e50_15 < e200_15
+
+// Last confirmed 1-minute swing points define the retracement leg.
+ph = ta.pivothigh(high, pivotLen, pivotLen)
+pl = ta.pivotlow(low, pivotLen, pivotLen)
+var float lastPH = na
+var float lastPL = na
+var int lastPHBar = na
+var int lastPLBar = na
+if not na(ph)
+    lastPH := ph
+    lastPHBar := bar_index - pivotLen
+if not na(pl)
+    lastPL := pl
+    lastPLBar := bar_index - pivotLen
+
+upLeg = not na(lastPL) and not na(lastPH) and lastPLBar < lastPHBar and lastPH > lastPL
+downLeg = not na(lastPL) and not na(lastPH) and lastPHBar < lastPLBar and lastPH > lastPL
+
+upRange = upLeg ? lastPH - lastPL : na
+downRange = downLeg ? lastPH - lastPL : na
+longFibLow = upLeg ? lastPH - upRange * 0.705 : na
+longFibHigh = upLeg ? lastPH - upRange * 0.618 : na
+shortFibLow = downLeg ? lastPL + downRange * 0.618 : na
+shortFibHigh = downLeg ? lastPL + downRange * 0.705 : na
+inLongFib = upLeg and low <= longFibHigh and high >= longFibLow
+inShortFib = downLeg and high >= shortFibLow and low <= shortFibHigh
+
+// Approximate market-structure break: close beyond the prior lookback range.
+bullBOS = close > ta.highest(high, structureLen)[1]
+bearBOS = close < ta.lowest(low, structureLen)[1]
+longReject = close > open and close > ema9
+shortReject = close < open and close < ema9
+
+longScore = (bull15 ? 20 : 0) + (bull5 ? 20 : 0) + (inLongFib ? 20 : 0) + (close > vwapValue ? 10 : 0) + (close > ema9 and ema9 > ema20 ? 10 : 0) + (bullBOS ? 10 : 0) + (volumeOK ? 10 : 0)
+shortScore = (bear15 ? 20 : 0) + (bear5 ? 20 : 0) + (inShortFib ? 20 : 0) + (close < vwapValue ? 10 : 0) + (close < ema9 and ema9 < ema20 ? 10 : 0) + (bearBOS ? 10 : 0) + (volumeOK ? 10 : 0)
+
+longStopCandidate = ta.lowest(low, structureLen) - stopBufferTicks * tick
+shortStopCandidate = ta.highest(high, structureLen) + stopBufferTicks * tick
+longRisk = close - longStopCandidate
+shortRisk = shortStopCandidate - close
+
+var float activeStop = na
+var float entryPrice = na
+var float firstTarget = na
+var float finalTarget = na
+var bool breakEvenActive = false
+
+// Detect the first 50% scale-out; protect the runner at entry price.
+partialExitFilled = strategy.position_size != 0 and math.abs(strategy.position_size) < math.abs(strategy.position_size[1])
+if partialExitFilled
+    breakEvenActive := true
+
+if strategy.position_size == 0
+    activeStop := na
+    entryPrice := na
+    firstTarget := na
+    finalTarget := na
+    breakEvenActive := false
+
+canEnter = isOneMinute and strategy.position_size == 0
+longSignal = canEnter and longScore >= minScore and longReject and longRisk > tick
+shortSignal = canEnter and shortScore >= minScore and shortReject and shortRisk > tick
+
+if longSignal
+    entryPrice := close
+    activeStop := longStopCandidate
+    firstTarget := entryPrice + longRisk * target1R
+    finalTarget := entryPrice + longRisk * target2R
+    strategy.entry("Long", strategy.long, comment="A+ Long " + str.tostring(longScore))
+if shortSignal
+    entryPrice := close
+    activeStop := shortStopCandidate
+    firstTarget := entryPrice - shortRisk * target1R
+    finalTarget := entryPrice - shortRisk * target2R
+    strategy.entry("Short", strategy.short, comment="A+ Short " + str.tostring(shortScore))
+
+// Scale out 50% at 1R. The other 50% targets 2R.
+// After target one fills, its remaining stop is moved to breakeven.
+if strategy.position_size > 0 and not na(entryPrice)
+    runnerStop = breakEvenActive ? entryPrice : activeStop
+    strategy.exit("Long 50% at 1R", from_entry="Long", qty_percent=50, stop=activeStop, limit=firstTarget)
+    strategy.exit("Long runner 2R", from_entry="Long", qty_percent=50, stop=runnerStop, limit=finalTarget)
+if strategy.position_size < 0 and not na(entryPrice)
+    runnerStop = breakEvenActive ? entryPrice : activeStop
+    strategy.exit("Short 50% at 1R", from_entry="Short", qty_percent=50, stop=activeStop, limit=firstTarget)
+    strategy.exit("Short runner 2R", from_entry="Short", qty_percent=50, stop=runnerStop, limit=finalTarget)
+
+plot(ema9, "EMA 9", color=color.aqua)
+plot(ema20, "EMA 20", color=color.orange)
+plot(ema50, "EMA 50", color=color.yellow)
+plot(ema100, "EMA 100", color=color.blue)
+plot(ema200, "EMA 200", color=color.purple)
+plot(vwapValue, "VWAP", color=color.white)
+plotshape(longSignal, title="A+ Long", style=shape.labelup, location=location.belowbar, color=color.lime, text="A+ LONG", textcolor=color.black)
+plotshape(shortSignal, title="A+ Short", style=shape.labeldown, location=location.abovebar, color=color.red, text="A+ SHORT", textcolor=color.white)
+
+var table status = table.new(position.top_right, 2, 3, border_width=1)
+if barstate.islast
+    table.cell(status, 0, 0, "NQ Signal Pro", text_color=color.white, bgcolor=color.rgb(25, 40, 60))
+    table.cell(status, 1, 0, isOneMinute ? "1m chart OK" : "Use 1m chart", text_color=isOneMinute ? color.lime : color.orange)
+    table.cell(status, 0, 1, "Long score")
+    table.cell(status, 1, 1, str.tostring(longScore) + "/100")
+    table.cell(status, 0, 2, "Short score")
+    table.cell(status, 1, 2, str.tostring(shortScore) + "/100")
