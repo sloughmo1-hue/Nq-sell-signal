@@ -247,7 +247,7 @@ loadAutoNews();setInterval(loadAutoNews,5*60*1000);
 
 
 let forecastEvents=[],forecastStats={},forecastSelected=null;
-const ECONOMIC_RESEARCH_API=''; // Paste your deployed Cloudflare Worker URL here after deployment.
+const ECONOMIC_RESEARCH_API='https://proud-mouse-6546.sloughmo1.workers.dev'; // Paste your deployed Cloudflare Worker URL here after deployment.
 let researchRequestId=0;
 function forecastKey(name){const n=String(name||'').toLowerCase();if(/consumer price|\\bcpi\\b/.test(n))return'cpi';if(/producer price|\\bppi\\b/.test(n))return'ppi';if(/nonfarm|employment situation|payroll/.test(n))return'nfp';if(/jolts|job openings/.test(n))return'jolts';if(/fomc|fed.*rate decision/.test(n))return'fomc';if(/gross domestic product|\\bgdp\\b/.test(n))return'gdp';if(/personal income and outlays|\\bpce\\b/.test(n))return'core_pce';if(/retail sales/.test(n))return'retail_sales';return''}
 function escForecast(v){return String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
