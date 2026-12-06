@@ -66,16 +66,16 @@
 <p class="feednote">High-impact U.S. events only. The calendar is supplied by TradingView and may show its available upcoming date range; it is not an alert service. Avoid assuming a release time without checking the calendar.</p>
 </section>
 <section class="card full" id="newsBriefing">
-<div class="section-kicker">Plain-English market briefing</div>
-<h2>🧠 Explain the News Like I'm 5</h2>
-<p class="muted">Choose the kind of news and how the result compares with expectations. This gives you the usual market interpretation — not a prediction of what NQ must do.</p>
+<div class="section-kicker">Historical data + event analysis</div>
+<h2>🧠 NQ News Forecast & Impact Analyzer</h2>
+<p class="muted">Automatically selects upcoming U.S. releases, estimates a simple baseline from recent published readings, and measures how NQ's Nasdaq-100 proxy reacted after similar releases.</p>
 <div class="fields">
-<label>News type<select id="newsType"><option value="inflation">Inflation (CPI / PCE)</option><option value="jobs">Jobs report (NFP / unemployment)</option><option value="fed">Federal Reserve decision / comments</option><option value="growth">Growth (GDP / retail sales)</option></select></label>
-<label>Result versus expectations<select id="newsResult"><option value="above">Higher / stronger / hotter than expected</option><option value="below">Lower / weaker / cooler than expected</option><option value="inline">About as expected</option></select></label>
+<label>Upcoming release<select id="analyzerEvent"><option value="">Loading economic events…</option></select></label>
+<label>Analysis status<input id="analyzerStatus" value="Loading live calendar and historical reactions…" readonly></label>
 </div>
-<div class="notice" id="newsReadout" style="margin-top:14px">Pick a news type and result to see the plain-English explanation.</div>
-<p class="feednote"><b>How to use this:</b> Before the release, compare the forecast with the possible outcomes. After the release, enter the actual result versus forecast. Then watch Treasury yields, the U.S. dollar, and NQ's own price reaction. If they disagree, treat the signal as mixed.</p>
-<p class="feednote">This panel does not read actual or forecast figures from the TradingView calendar. It does not fetch live news, calculate a probability, or send alerts. It explains the scenario you select. Wait for the market to react before considering a trade.</p>
+<div id="analyzerOutput" class="notice" style="margin-top:14px">Collecting economic history and Nasdaq reaction data…</div>
+<p class="feednote"><b>Important:</b> The recent-reading average is a simple historical baseline, not Wall Street's consensus forecast. The historical reaction dataset measures what NQ did after each event; it does not prove the news caused the move or predict the next one. Wait for the actual release and price confirmation.</p>
+<p class="feednote">Calendar data: <a href="https://xoomar.com/markets/api/calendar" target="_blank" rel="noopener">XOOMAR / official agency schedules</a>. NQ reaction history: <a href="https://github.com/trafice/us-release-reactions" target="_blank" rel="noopener">TradingCipher release-reactions dataset (CC BY 4.0)</a>.</p>
 </section>
 <section class="card" id="nq"><div class="section-kicker">Futures workspace</div><h2>NQ market status</h2><div class="status">MANUAL PLANNING</div><p class="muted">NQ live data is not connected to this dashboard. Your Apex-connected TradingView chart remains separate.</p><p>Instrument: <b>NQ · Nasdaq futures</b></p><p>Data connection: <b style="color:#ff6878">Not connected</b></p></section>
 <section class="card"><div class="section-kicker">Pre-trade checklist</div><h2>Manual NQ confluence checklist</h2><div class="checks"><label><input type="checkbox">15-minute trend supports direction</label><label><input type="checkbox">5-minute structure confirmation</label><label><input type="checkbox">1-minute entry confirmation</label><label><input type="checkbox">Reaction at key level / Fibonacci zone</label><label><input type="checkbox">VWAP and EMA alignment</label><label><input type="checkbox">Clear stop and target</label></div><p id="score" class="muted">0 / 6 checked — not a probability or signal score.</p></section>
@@ -85,45 +85,143 @@
 </main>
 <script>
 const $=id=>document.getElementById(id);
+let newsCalendar=[], reactionStats={}, reactionReady=false;
+const reactionCsvUrl='https://raw.githubusercontent.com/trafice/us-release-reactions/main/us_release_reactions.csv';
+function releaseKey(name){
+ const n=String(name||'').toLowerCase();
+ if(/consumer price|\bcpi\b/.test(n))return 'cpi';
+ if(/producer price|\bppi\b/.test(n))return 'ppi';
+ if(/nonfarm|employment situation|payroll/.test(n))return 'nfp';
+ if(/jolts|job openings/.test(n))return 'jolts';
+ if(/fomc|fed.*rate decision/.test(n))return 'fomc';
+ if(/gross domestic product|\bgdp\b/.test(n))return 'gdp';
+ if(/personal income and outlays|\bpce\b/.test(n))return 'core_pce';
+ if(/retail sales/.test(n))return 'retail_sales';
+ return '';
+}
+function parseCsv(text){
+ const lines=text.trim().split(/\r?\n/), headers=lines.shift().split(',');
+ return lines.map(line=>{
+  const cells=[];let cur='',quoted=false;
+  for(let i=0;i<line.length;i++){const ch=line[i];if(ch==='"'){if(quoted&&line[i+1]==='"'){cur+='"';i++}else quoted=!quoted}else if(ch===','&&!quoted){cells.push(cur);cur=''}else cur+=ch}
+  cells.push(cur);return Object.fromEntries(headers.map((h,i)=>[h,cells[i]??'']));
+ });
+}
+function median(values){const a=values.filter(Number.isFinite).sort((x,y)=>x-y);if(!a.length)return null;const m=Math.floor(a.length/2);return a.length%2?a[m]:(a[m-1]+a[m])/2}
+function buildReactionStats(rows){
+ const grouped={};
+ rows.filter(r=>r.index==='Nasdaq 100').forEach(r=>{(grouped[r.release]??=[]).push(r)});
+ const out={};
+ Object.entries(grouped).forEach(([key,arr])=>{
+  const moves5=arr.map(r=>Number(r.move_5m_pct)).filter(Number.isFinite);
+  const moves30=arr.map(r=>Number(r.move_30m_pct)).filter(Number.isFinite);
+  const moves60=arr.map(r=>Number(r.move_60m_pct)).filter(Number.isFinite);
+  const ranges=arr.map(r=>Number(r.range_30m_pct)).filter(Number.isFinite);
+  const holds=arr.map(r=>r.first_5m_held_to_close).filter(v=>v==='0'||v==='1').map(Number);
+  const pctUp=a=>a.length?100*a.filter(v=>v>0).length/a.length:null;
+  out[key]={count:arr.length,up5:pctUp(moves5),up30:pctUp(moves30),up60:pctUp(moves60),med5:median(moves5),med30:median(moves30),med60:median(moves60),range30:median(ranges),held:holds.length?100*holds.reduce((a,b)=>a+b,0)/holds.length:null,from:arr[0].release_date,to:arr[arr.length-1].release_date};
+ });
+ return out;
+}
+function nfmt(v,d=2){return Number.isFinite(v)?v.toFixed(d):'—'}
+function numValue(v){if(v===null||v===undefined||v==='')return null;const m=String(v).replace(/,/g,'').match(/[-+]?\d*\.?\d+/);return m?Number(m[0]):null}
+function recentReadings(ev){
+ const key=releaseKey(ev.eventName);
+ const rows=newsCalendar.filter(x=>releaseKey(x.eventName)===key&&x.actual!==null&&x.actual!==undefined&&x.actual!==''&&Date.parse(x.scheduledAt)<Date.now()).sort((a,b)=>Date.parse(b.scheduledAt)-Date.parse(a.scheduledAt));
+ return rows.slice(0,4).reverse();
+}
+function historicalStory(ev,stats,history){
+ const key=releaseKey(ev.eventName), label=ev.eventName;
+ const readings=recentReadings(ev), vals=readings.map(x=>numValue(x.actual)).filter(Number.isFinite);
+ const lastThree=vals.slice(-3), baseline=lastThree.length?lastThree.reduce((a,b)=>a+b,0)/lastThree.length:null;
+ const current=numValue(ev.actual);
+ let trend='Not enough comparable releases to identify a trend.';
+ if(lastThree.length>=3){const first=lastThree[0],last=lastThree[2];trend=last>first?'Recent readings have been rising.':last<first?'Recent readings have been falling.':'Recent readings have been mostly flat.'}
+ let surpriseText='No result yet. The app cannot see a consensus forecast from the free official-schedule feed.';
+ let impact='Before the number comes out, history gives us a volatility guide, not a reliable direction call.';
+ if(current!==null&&baseline!==null){
+  const delta=current-baseline, tolerance=Math.max(Math.abs(baseline)*0.01,0.00001);
+  surpriseText='Actual '+ev.actual+' versus a simple average of the last '+lastThree.length+' releases ('+nfmt(baseline,3)+'). '+(Math.abs(delta)<=tolerance?'That is close to the recent average.':delta>0?'That is above the recent average.':'That is below the recent average.')+' This is not a comparison with Wall Street consensus.';
+  if(/cpi|pce|ppi/i.test(label))impact=delta>tolerance?'Hotter than its recent baseline can put upward pressure on rate expectations and weigh on NQ. Watch yields and the dollar.':delta< -tolerance?'Cooler than its recent baseline can ease rate pressure and support NQ. Confirm with yields and price action.':'Near its recent baseline: the first reaction may be mixed; watch the details.';
+  else if(/payroll|employment|jobs|jolts/i.test(label))impact='A stronger labour reading can support growth but also lift rate expectations; a weaker reading can ease rate pressure but raise growth fears. NQ reaction is often two-sided.';
+  else if(/gdp|retail sales/i.test(label))impact='Stronger growth can help earnings expectations but may also lift yields. Weaker growth can ease rate pressure but create growth worries. Expect a context-dependent reaction.';
+ }
+ let reaction='No matching historical NQ reaction sample is available for this release type.';
+ if(stats){
+  const lean=stats.up30>=58?'Historical 30-minute upside tilt':stats.up30<=42?'Historical 30-minute downside tilt':'No strong historical directional edge';
+  reaction=lean+': NQ proxy rose after '+nfmt(stats.up30,0)+'% of '+stats.count+' recorded events in the sample. Median 30-minute move '+(stats.med30>0?'+':'')+nfmt(stats.med30,3)+'%; median 30-minute range '+nfmt(stats.range30,3)+'%.';
+ }
+ return {key,baseline,lastThree,trend,surpriseText,impact,reaction,stats};
+}
+function renderAnalyzer(){
+ const select=$('analyzerEvent'),out=$('analyzerOutput');if(!select||!select.value){out.textContent='No upcoming high-impact event is available in the feed right now.';return}
+ const ev=newsCalendar.find(x=>String(x.scheduledAt)===select.value);if(!ev)return;
+ const story=historicalStory(ev,reactionStats[releaseKey(ev.eventName)],newsCalendar),s=story.stats;
+ const date=new Intl.DateTimeFormat(undefined,{weekday:'long',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/Toronto',timeZoneName:'short'}).format(new Date(ev.scheduledAt));
+ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ let bias='Historical direction: uncertain';
+ if(s&&s.up30>=58)bias='Historical direction: upside occurred more often';
+ if(s&&s.up30<=42)bias='Historical direction: downside occurred more often';
+ let volatility=s?'Historical median first-30-minute range: '+nfmt(s.range30,3)+'%':'Volatility history unavailable for this event type.';
+ const historyRows=story.lastThree.length?story.lastThree.map((v,i)=>'<span class="pill">'+nfmt(v,3)+'</span>').join(' '):'No comparable recent actual values found.';
+ const sourceWindow=s?'Reaction sample: '+s.count+' Nasdaq-100 observations, '+s.from+' to '+s.to+'.':'';
+ out.innerHTML='<div class="marketline"><b>'+esc(ev.eventName)+'</b><span class="pill">'+esc(date)+'</span></div>'+
+ '<p><b>In simple terms:</b> '+esc(ev.eventName)+' is one of the scheduled numbers traders watch because it can change expectations about inflation, jobs, growth or interest rates.</p>'+
+ '<p><b>Recent-history baseline:</b> '+(story.baseline!==null?nfmt(story.baseline,3)+' (average of the last '+story.lastThree.length+' available readings; not a consensus forecast)':'Not enough comparable actual readings to calculate a baseline.')+'</p>'+
+ '<p><b>Recent readings:</b> '+historyRows+'</p><p><b>Trend:</b> '+esc(story.trend)+'</p>'+
+ '<p><b>Actual vs baseline:</b> '+esc(story.surpriseText)+'</p>'+
+ '<p><b>Possible NQ impact:</b> '+esc(story.impact)+'</p>'+
+ '<div class="notice" style="margin:12px 0"><b>'+bias+'</b><p>'+esc(story.reaction)+'</p><p>'+esc(volatility)+'</p><p class="small">'+esc(sourceWindow)+'</p></div>'+
+ '<p><b>What I would watch:</b> 2-year Treasury yield, U.S. dollar, and whether NQ holds or rejects its first move. If they disagree, call it mixed and wait.</p>'+
+ '<p class="small muted">This is a historical base-rate guide, not a validated predictive model. Past moves are not conditional on the size or direction of the data surprise, and do not guarantee the next move.</p>';
+}
+async function loadNewsAnalyzer(){
+ const status=$('analyzerStatus');
+ try{
+  const now=new Date(),from=new Date(now.getTime()-180*86400000),to=new Date(now.getTime()+30*86400000);
+  const day=d=>d.toISOString().slice(0,10);
+  const calUrl='https://xoomar.com/api/markets/calendar?from='+day(from)+'&to='+day(to)+'&importance=high';
+  const [calRes,csvRes]=await Promise.all([fetch(calUrl,{cache:'no-store'}),fetch(reactionCsvUrl,{cache:'no-store'})]);
+  if(!calRes.ok)throw new Error('Calendar feed HTTP '+calRes.status);
+  if(!csvRes.ok)throw new Error('Historical reaction data HTTP '+csvRes.status);
+  const [cal,csv]=await Promise.all([calRes.json(),csvRes.text()]);
+  newsCalendar=Array.isArray(cal.data)?cal.data:[];
+  reactionStats=buildReactionStats(parseCsv(csv));reactionReady=true;
+  const future=newsCalendar.filter(e=>e.scheduledAt&&Date.parse(e.scheduledAt)>=Date.now()&&releaseKey(e.eventName)).sort((a,b)=>Date.parse(a.scheduledAt)-Date.parse(b.scheduledAt));
+  const select=$('analyzerEvent'),old=select.value;
+  select.innerHTML=future.length?future.map(e=>'<option value="'+String(e.scheduledAt).replace(/"/g,'&quot;')+'">'+String(e.eventName).replace(/</g,'&lt;')+' — '+new Date(e.scheduledAt).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/Toronto'})+'</option>').join(''):'<option value="">No supported upcoming events found</option>';
+  if(future.some(e=>e.scheduledAt===old))select.value=old;
+  status.value='Live calendar + historical NQ dataset loaded';
+  renderAnalyzer();
+ }catch(err){
+  status.value='Feed error: '+err.message;
+  $('analyzerOutput').textContent='Could not load the analyzer data. Check your connection and refresh the page.';
+ }
+}
+$('analyzerEvent').addEventListener('change',renderAnalyzer);
+loadNewsAnalyzer();
+setInterval(loadNewsAnalyzer,15*60*1000);
 async function loadAutoNews(){
  const status=$('newsFeedStatus'), list=$('newsEvents');
  status.textContent='Updating from the economic data feed…';
  try{
   const response=await fetch('https://xoomar.com/api/markets/calendar?importance=high',{headers:{'Accept':'application/json'},cache:'no-store'});
   if(!response.ok)throw new Error('Feed returned HTTP '+response.status);
-  const payload=await response.json();
-  const events=Array.isArray(payload.data)?payload.data:[];
-  const now=Date.now();
-  const upcoming=events.filter(e=>e.scheduledAt&&Date.parse(e.scheduledAt)>=now-36*60*60*1000);
+  const payload=await response.json(),events=Array.isArray(payload.data)?payload.data:[];
+  const upcoming=events.filter(e=>e.scheduledAt&&Date.parse(e.scheduledAt)>=Date.now()-36*60*60*1000);
   const fmtDate=v=>new Intl.DateTimeFormat(undefined,{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/Toronto',timeZoneName:'short'}).format(new Date(v));
   const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  if(!upcoming.length){list.textContent='No high-impact events were returned for the current window.'}
-  else list.innerHTML=upcoming.slice(0,12).map(e=>{
+  list.innerHTML=upcoming.length?upcoming.slice(0,12).map(e=>{
    const released=!!(e.actual!==null&&e.actual!==undefined&&e.actual!=='');
    const vals=released?'<b>Actual:</b> '+esc(e.actual)+' '+esc(e.unit||'')+' &nbsp; <b>Previous:</b> '+esc(e.previous??'Not supplied'):'<b>Not released yet.</b> Previous: '+esc(e.previous??'Not supplied');
-   const when=fmtDate(e.scheduledAt);
-   const label=released?'Published result':'Upcoming release';
-   return '<div style="padding:10px 0;border-top:1px solid #38506e"><div class="marketline"><b>'+esc(e.eventName)+'</b><span class="pill">'+label+'</span></div><div class="muted">'+esc(when)+' · '+esc(e.periodLabel||'')+'</div><div style="margin-top:4px">'+vals+'</div><div class="muted">Forecast: not supplied by this free data feed</div></div>';
-  }).join('');
-  const updated=payload.updatedAt?new Date(payload.updatedAt).toLocaleString():'time unavailable';
-  status.textContent='Updated '+updated+' · '+upcoming.length+' high-impact event(s) in feed. Automatically refreshes every 5 minutes.';
- }catch(err){
-  status.textContent='Automatic feed could not load: '+err.message+'. The TradingView calendar below is still available.';
-  list.textContent='Check your connection or tap Refresh news to try again.';
- }
+   return '<div style="padding:10px 0;border-top:1px solid #38506e"><div class="marketline"><b>'+esc(e.eventName)+'</b><span class="pill">'+(released?'Published result':'Upcoming release')+'</span></div><div class="muted">'+esc(fmtDate(e.scheduledAt))+' · '+esc(e.periodLabel||'')+'</div><div style="margin-top:4px">'+vals+'</div><div class="muted">Consensus forecast: not included in this free feed</div></div>';
+  }).join(''):'No high-impact events were returned for the current window.';
+  status.textContent='Updated '+(payload.updatedAt?new Date(payload.updatedAt).toLocaleString():'recently')+' · refreshes every 5 minutes.';
+ }catch(err){status.textContent='Automatic feed could not load: '+err.message;list.textContent='The TradingView calendar below is still available.'}
 }
-$('refreshNews').addEventListener('click',loadAutoNews);
-loadAutoNews();
-setInterval(loadAutoNews,5*60*1000);
+$('refreshNews').addEventListener('click',()=>{loadAutoNews();loadNewsAnalyzer()});
+loadAutoNews();setInterval(loadAutoNews,5*60*1000);
 
-const newsGuides={
- inflation:{above:{bias:'Usually bearish pressure for NQ',title:'Prices are rising hotter than expected.',why:'That can make investors think interest rates may stay high for longer. Higher rates can make expensive growth stocks less attractive.',watch:'Watch Treasury yields and the U.S. dollar. If both jump and NQ sells off, that supports the bearish reading.'},below:{bias:'Usually bullish support for NQ',title:'Prices are cooling more than expected.',why:'That can make investors think the Fed may have more room to lower rates. Lower rate pressure can help growth stocks.',watch:'Watch whether yields and the dollar fall and whether NQ holds its bounce.'},inline:{bias:'Often a muted or mixed reaction',title:'Inflation came in close to what traders expected.',why:'There may be no big surprise. Traders may focus on the details or what the Fed says next.',watch:'Watch the first market reaction and the individual CPI/PCE components.'}},
- jobs:{above:{bias:'Mixed — growth good, rate pressure possible',title:'The jobs report is stronger than expected.',why:'More jobs can mean a healthy economy, which is good. But it can also make the Fed less likely to cut rates, which can pressure NQ.',watch:'Check wage growth and unemployment too. Rising yields with falling NQ would suggest rate worries are winning.'},below:{bias:'Mixed — rate relief, growth worries possible',title:'The jobs report is weaker than expected.',why:'A softer report can raise hopes for lower rates, which may help NQ. But if it looks like the economy is weakening too much, investors may worry about growth.',watch:'Check unemployment and wages. See whether NQ rises calmly or sells off on recession fears.'},inline:{bias:'Often a muted or mixed reaction',title:'The jobs report is close to expectations.',why:'The big surprise may be missing. Traders may pay more attention to wages, unemployment, and revisions to earlier months.',watch:'Watch yields, the dollar, and NQ after the details are released.'}},
- fed:{above:{bias:'Usually bearish pressure for NQ',title:'The Fed sounds more hawkish or keeps rates higher.',why:'The Fed is saying borrowing costs may stay high, or rates may not fall soon. That can put pressure on growth-stock prices.',watch:'Watch bond yields and the dollar. A sharp rise can be a warning sign for NQ longs.'},below:{bias:'Usually bullish support for NQ',title:'The Fed sounds more dovish or signals lower rates.',why:'The Fed sounds more comfortable with rates coming down. That can support growth stocks, as long as investors are not worried about a serious slowdown.',watch:'Watch whether yields fall and NQ actually follows through instead of quickly reversing.'},inline:{bias:'Mixed — listen to the Fed's wording',title:'The Fed decision matches what traders expected.',why:'The rate number may already be priced in. The Fed's comments about future decisions can matter more.',watch:'Pay attention to the statement, press conference, and bond-yield reaction.'}},
- growth:{above:{bias:'Mixed — stronger economy, possible rate pressure',title:'The economy or spending is stronger than expected.',why:'That can be good for company sales. But if investors think the economy is too strong for the Fed to lower rates, higher yields can weigh on NQ.',watch:'See whether stocks celebrate stronger growth or worry about higher rates.'},below:{bias:'Mixed — possible rate relief, possible growth worry',title:'The economy or spending is weaker than expected.',why:'That might increase hopes for lower rates. But a very weak number can make investors worry companies will earn less.',watch:'Look for confirmation from yields, the dollar, and NQ price action.'},inline:{bias:'Often a muted or mixed reaction',title:'The growth number is close to expectations.',why:'There may be little surprise. Traders may wait for other reports or company news.',watch:'Watch the market reaction rather than guessing a direction.'}}
-};
-function explainNews(){const guide=newsGuides[$('newsType').value][$('newsResult').value];$('newsReadout').innerHTML='<b>'+guide.bias+'</b><p><b>'+guide.title+'</b></p><p>'+guide.why+'</p><p><b>What to watch:</b> '+guide.watch+'</p><p class="small muted">This is a common first reaction, not a rule. The market can move the opposite way.</p>'}
-$('newsType').addEventListener('change',explainNews);$('newsResult').addEventListener('change',explainNews);explainNews();
 const boxes=[...document.querySelectorAll('.checks input')];
 function score(){let n=boxes.filter(x=>x.checked).length;$('score').textContent=n+' / 6 checked — not a probability or signal score.'}
 boxes.forEach(x=>x.addEventListener('change',score));
