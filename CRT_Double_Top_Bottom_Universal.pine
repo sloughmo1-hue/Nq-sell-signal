@@ -1,0 +1,115 @@
+//@version=6
+indicator("NQ Signal Pro — Double Top / Bottom Early Signals", overlay=true, max_labels_count=500)
+
+// Universal indicator: use on NQ futures or a supported crypto chart.
+// It detects a second test near a prior swing, then waits for rejection and
+// a small local structure shift. It does NOT require a neckline breakout.
+
+leftBars = input.int(4, "Swing left bars", minval=2, maxval=20)
+rightBars = input.int(2, "Swing confirmation bars", minval=1, maxval=10)
+tolerancePct = input.float(0.15, "Matching high/low tolerance (%)", minval=0.01, maxval=2, step=0.01)
+maxBarsBetween = input.int(80, "Maximum bars between tests", minval=5, maxval=500)
+minScore = input.int(75, "Minimum alert score", minval=50, maxval=100)
+useTrend = input.bool(true, "Use EMA trend confirmation")
+showNeckline = input.bool(true, "Show pattern neckline")
+showLabels = input.bool(true, "Show signal labels")
+
+emaFast = ta.ema(close, 9)
+emaSlow = ta.ema(close, 20)
+atr = ta.atr(14)
+ph = ta.pivothigh(high, leftBars, rightBars)
+pl = ta.pivotlow(low, leftBars, rightBars)
+
+var float priorHigh = na
+var int priorHighBar = na
+var float priorHighNeck = na
+var float priorLow = na
+var int priorLowBar = na
+var float priorLowNeck = na
+
+var float topNeck = na
+var float bottomNeck = na
+var int topSecondBar = na
+var int bottomSecondBar = na
+
+bool doubleTop = false
+bool doubleBottom = false
+bool topReject = false
+bool bottomReject = false
+
+if not na(ph)
+    newBar = bar_index - rightBars
+    newHigh = ph
+    if not na(priorHigh) and newBar - priorHighBar <= maxBarsBetween and newBar > priorHighBar
+        tolerance = math.max(math.abs(priorHigh) * tolerancePct / 100.0, syminfo.mintick * 4)
+        if math.abs(newHigh - priorHigh) <= tolerance
+            doubleTop := true
+            topNeck := priorHighNeck
+            topSecondBar := newBar
+            topReject := close < open and close < emaFast
+    priorHigh := newHigh
+    priorHighBar := newBar
+    priorHighNeck := ta.lowest(low, rightBars + leftBars + 1)[rightBars]
+
+if not na(pl)
+    newBar = bar_index - rightBars
+    newLow = pl
+    if not na(priorLow) and newBar - priorLowBar <= maxBarsBetween and newBar > priorLowBar
+        tolerance = math.max(math.abs(priorLow) * tolerancePct / 100.0, syminfo.mintick * 4)
+        if math.abs(newLow - priorLow) <= tolerance
+            doubleBottom := true
+            bottomNeck := priorLowNeck
+            bottomSecondBar := newBar
+            bottomReject := close > open and close > emaFast
+    priorLow := newLow
+    priorLowBar := newBar
+    priorLowNeck := ta.highest(high, rightBars + leftBars + 1)[rightBars]
+
+// Rejection may happen on the pivot-confirmation bar. A sweep is extra credit,
+// never mandatory. Early signal is allowed before neckline confirmation.
+sweptHigh = not na(priorHigh) and high > priorHigh[1] and close < priorHigh[1]
+sweptLow = not na(priorLow) and low < priorLow[1] and close > priorLow[1]
+bullTrend = emaFast > emaSlow
+bearTrend = emaFast < emaSlow
+bullMicroShift = close > ta.highest(high, 3)[1]
+bearMicroShift = close < ta.lowest(low, 3)[1]
+bullFvg = low > high[2]
+bearFvg = high < low[2]
+
+bottomAge = not na(bottomSecondBar) ? bar_index - bottomSecondBar : 100000
+topAge = not na(topSecondBar) ? bar_index - topSecondBar : 100000
+bottomWindow = bottomAge >= 0 and bottomAge <= rightBars + 3
+topWindow = topAge >= 0 and topAge <= rightBars + 3
+
+bullRejectNow = bottomWindow and close > open and close > emaFast
+bearRejectNow = topWindow and close < open and close < emaFast
+
+bullScore = (doubleBottom or bullRejectNow ? 35 : 0) + (bullRejectNow ? 20 : 0) + (sweptLow ? 15 : 0) + (bullMicroShift ? 15 : 0) + (bullFvg ? 10 : 0) + (bullTrend ? 5 : 0)
+bearScore = (doubleTop or bearRejectNow ? 35 : 0) + (bearRejectNow ? 20 : 0) + (sweptHigh ? 15 : 0) + (bearMicroShift ? 15 : 0) + (bearFvg ? 10 : 0) + (bearTrend ? 5 : 0)
+
+bullEarly = bottomWindow and bullRejectNow and bullScore >= minScore and (not useTrend or bullTrend)
+bearEarly = topWindow and bearRejectNow and bearScore >= minScore and (not useTrend or bearTrend)
+
+// Neckline break is a later confirmation, not a prerequisite for early alerts.
+bullConfirmed = not na(bottomNeck) and close > bottomNeck and close[1] <= bottomNeck
+bearConfirmed = not na(topNeck) and close < topNeck and close[1] >= topNeck
+
+plot(showNeckline ? bottomNeck : na, "Double-bottom neckline", color=color.new(color.lime, 35), style=plot.style_linebr)
+plot(showNeckline ? topNeck : na, "Double-top neckline", color=color.new(color.red, 35), style=plot.style_linebr)
+plot(emaFast, "EMA 9", color=color.aqua)
+plot(emaSlow, "EMA 20", color=color.orange)
+
+plotshape(bullEarly, title="Early bullish double bottom", style=shape.labelup, location=location.belowbar, color=color.lime, text="EARLY LONG", textcolor=color.black)
+plotshape(bearEarly, title="Early bearish double top", style=shape.labeldown, location=location.abovebar, color=color.red, text="EARLY SHORT", textcolor=color.white)
+plotshape(bullConfirmed, title="Bullish neckline confirmation", style=shape.triangleup, location=location.belowbar, color=color.green, text="DB CONF")
+plotshape(bearConfirmed, title="Bearish neckline confirmation", style=shape.triangledown, location=location.abovebar, color=color.maroon, text="DT CONF")
+
+if showLabels and bullEarly
+    label.new(bar_index, low, "A-CANDIDATE LONG\nScore: " + str.tostring(bullScore) + "/100\nStop: below second low", style=label.style_label_up, color=color.lime, textcolor=color.black)
+if showLabels and bearEarly
+    label.new(bar_index, high, "A-CANDIDATE SHORT\nScore: " + str.tostring(bearScore) + "/100\nStop: above second high", style=label.style_label_down, color=color.red, textcolor=color.white)
+
+alertcondition(bullEarly, "Early Double Bottom — Bullish", "Early bullish double-bottom rejection on {{ticker}} ({{interval}}). Check score, stop below second low, and risk.")
+alertcondition(bearEarly, "Early Double Top — Bearish", "Early bearish double-top rejection on {{ticker}} ({{interval}}). Check score, stop above second high, and risk.")
+alertcondition(bullConfirmed, "Double Bottom — Neckline Confirmed", "Bullish double-bottom neckline break on {{ticker}} ({{interval}}).")
+alertcondition(bearConfirmed, "Double Top — Neckline Confirmed", "Bearish double-top neckline break on {{ticker}} ({{interval}}).")
