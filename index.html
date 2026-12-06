@@ -177,26 +177,41 @@ function renderAnalyzer(){
  '<p class="small muted">This is a historical base-rate guide, not a validated predictive model. Past moves are not conditional on the size or direction of the data surprise, and do not guarantee the next move.</p>';
 }
 async function loadNewsAnalyzer(){
- const status=$('analyzerStatus');
- try{
-  const now=new Date(),from=new Date(now.getTime()-180*86400000),to=new Date(now.getTime()+30*86400000);
-  const day=d=>d.toISOString().slice(0,10);
-  const calUrl='https://xoomar.com/api/markets/calendar?from='+day(from)+'&to='+day(to)+'&importance=high';
-  const [calRes,csvRes]=await Promise.all([fetch(calUrl,{cache:'no-store'}),fetch(reactionCsvUrl,{cache:'no-store'})]);
-  if(!calRes.ok)throw new Error('Calendar feed HTTP '+calRes.status);
-  if(!csvRes.ok)throw new Error('Historical reaction data HTTP '+csvRes.status);
-  const [cal,csv]=await Promise.all([calRes.json(),csvRes.text()]);
+ const status=$('analyzerStatus'),select=$('analyzerEvent'),out=$('analyzerOutput');
+ status.value='Connecting to calendar and historical data…';
+ let calendarError='',historyError='';
+ const now=new Date(),from=new Date(now.getTime()-180*86400000),to=new Date(now.getTime()+30*86400000);
+ const day=d=>d.toISOString().slice(0,10);
+ const calUrl='https://xoomar.com/api/markets/calendar?from='+day(from)+'&to='+day(to)+'&importance=high';
+ const [calResult,csvResult]=await Promise.allSettled([
+  fetch(calUrl,{cache:'no-store'}).then(async r=>{if(!r.ok)throw new Error('Calendar HTTP '+r.status);return r.json()}),
+  fetch(reactionCsvUrl,{cache:'no-store'}).then(async r=>{if(!r.ok)throw new Error('History HTTP '+r.status);return r.text()})
+ ]);
+ if(calResult.status==='fulfilled'){
+  const cal=calResult.value;
   newsCalendar=Array.isArray(cal.data)?cal.data:[];
-  reactionStats=buildReactionStats(parseCsv(csv));reactionReady=true;
-  const future=newsCalendar.filter(e=>e.scheduledAt&&Date.parse(e.scheduledAt)>=Date.now()&&releaseKey(e.eventName)).sort((a,b)=>Date.parse(a.scheduledAt)-Date.parse(b.scheduledAt));
-  const select=$('analyzerEvent'),old=select.value;
-  select.innerHTML=future.length?future.map(e=>'<option value="'+String(e.scheduledAt).replace(/"/g,'&quot;')+'">'+String(e.eventName).replace(/</g,'&lt;')+' — '+new Date(e.scheduledAt).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/Toronto'})+'</option>').join(''):'<option value="">No supported upcoming events found</option>';
+ }else{calendarError=calResult.reason?.message||'Calendar connection failed';}
+ if(csvResult.status==='fulfilled'){
+  try{reactionStats=buildReactionStats(parseCsv(csvResult.value));reactionReady=true;}
+  catch(e){historyError='Historical file could not be read';}
+ }else{historyError=csvResult.reason?.message||'Historical data connection failed';}
+ const future=newsCalendar.filter(e=>e.scheduledAt&&Date.parse(e.scheduledAt)>=Date.now()&&releaseKey(e.eventName)).sort((a,b)=>Date.parse(a.scheduledAt)-Date.parse(b.scheduledAt));
+ const old=select.value;
+ if(future.length){
+  select.innerHTML=future.map(e=>'<option value="'+String(e.scheduledAt).replace(/"/g,'&quot;')+'">'+String(e.eventName).replace(/</g,'&lt;')+' — '+new Date(e.scheduledAt).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/Toronto'})+'</option>').join('');
   if(future.some(e=>e.scheduledAt===old))select.value=old;
-  status.value='Live calendar + historical NQ dataset loaded';
+ }else{
+  select.innerHTML='<option value="">'+(calendarError?'Calendar temporarily unavailable':'No supported upcoming events found')+'</option>';
+ }
+ const problems=[calendarError?'Calendar: '+calendarError:'',historyError?'Historical reactions: '+historyError:''].filter(Boolean);
+ status.value=problems.length?'Partially loaded — '+problems.join(' | '):(future.length?'Calendar and historical reactions loaded':'No upcoming supported releases found');
+ if(calendarError){
+  out.textContent='The economic calendar could not connect. The TradingView calendar above remains available. Try Refresh news in a moment.';
+ }else if(!future.length){
+  out.textContent='No upcoming supported high-impact releases are currently returned. Historical data '+(historyError?'is also unavailable.':'is loaded and ready when a matching release appears.');
+ }else{
   renderAnalyzer();
- }catch(err){
-  status.value='Feed error: '+err.message;
-  $('analyzerOutput').textContent='Could not load the analyzer data. Check your connection and refresh the page.';
+  if(historyError)out.innerHTML+='<p class="small muted">Historical reaction statistics are temporarily unavailable; the event calendar and recent published readings are still working.</p>';
  }
 }
 $('analyzerEvent').addEventListener('change',renderAnalyzer);
