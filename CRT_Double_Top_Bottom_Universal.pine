@@ -1,115 +1,305 @@
 //@version=6
-indicator("NQ Signal Pro — Double Top / Bottom Early Signals", overlay=true, max_labels_count=500)
+indicator("NQ Signal Pro — Universal A Setup Engine", overlay=true, max_labels_count=500, max_lines_count=200)
 
-// Universal indicator: use on NQ futures or a supported crypto chart.
-// It detects a second test near a prior swing, then waits for rejection and
-// a small local structure shift. It does NOT require a neckline breakout.
+// MANUAL SIGNAL TOOL ONLY. No orders are placed.
+// Use Mode = NQ for Nasdaq futures, or Crypto for supported crypto charts.
 
-leftBars = input.int(4, "Swing left bars", minval=2, maxval=20)
-rightBars = input.int(2, "Swing confirmation bars", minval=1, maxval=10)
-tolerancePct = input.float(0.15, "Matching high/low tolerance (%)", minval=0.01, maxval=2, step=0.01)
-maxBarsBetween = input.int(80, "Maximum bars between tests", minval=5, maxval=500)
-minScore = input.int(75, "Minimum alert score", minval=50, maxval=100)
-useTrend = input.bool(true, "Use EMA trend confirmation")
-showNeckline = input.bool(true, "Show pattern neckline")
-showLabels = input.bool(true, "Show signal labels")
+// ─────────────────────────────────────────────────────────────────────────────
+// MODE / CORE SETTINGS
+// ─────────────────────────────────────────────────────────────────────────────
+mode = input.string("NQ", "Market mode", options=["NQ", "Crypto"])
+minAlertScore = input.int(80, "Minimum alert score", minval=50, maxval=100)
+showDashboard = input.bool(true, "Show score dashboard")
+showTradeLevels = input.bool(true, "Show latest entry / stop / targets")
+showPatternLabels = input.bool(true, "Show pattern labels")
 
-emaFast = ta.ema(close, 9)
-emaSlow = ta.ema(close, 20)
-atr = ta.atr(14)
-ph = ta.pivothigh(high, leftBars, rightBars)
-pl = ta.pivotlow(low, leftBars, rightBars)
+// NQ settings
+nqRequireOneMinute = input.bool(true, "NQ: require 1-minute chart")
+nqUseFib = input.bool(true, "NQ: use 0.618–0.705 Fibonacci pullback")
+nqUseVWAP = input.bool(true, "NQ: use VWAP filter")
+nqVolumeMult = input.float(1.0, "NQ: minimum volume vs average", minval=0.1, step=0.1)
 
-var float priorHigh = na
-var int priorHighBar = na
-var float priorHighNeck = na
-var float priorLow = na
-var int priorLowBar = na
-var float priorLowNeck = na
+// Crypto settings
+cryptoUseDailyTrend = input.bool(true, "Crypto: use 1H / 4H / 1D trend alignment")
+cryptoUseVWAP = input.bool(false, "Crypto: use VWAP filter")
+cryptoVolumeMult = input.float(1.0, "Crypto: minimum volume vs average", minval=0.1, step=0.1)
 
-var float topNeck = na
-var float bottomNeck = na
-var int topSecondBar = na
-var int bottomSecondBar = na
+// Shared structure / risk settings
+pivotLen = input.int(4, "Swing pivot length", minval=2, maxval=20)
+structureLen = input.int(10, "Market structure lookback", minval=2, maxval=100)
+volumeLen = input.int(20, "Volume average length", minval=1)
+stopBufferTicks = input.int(2, "Stop buffer (ticks)", minval=0)
+target1R = input.float(1.0, "Target 1 (R)", minval=0.25, step=0.25)
+target2R = input.float(2.0, "Target 2 (R)", minval=0.5, step=0.25)
 
-bool doubleTop = false
-bool doubleBottom = false
-bool topReject = false
-bool bottomReject = false
+// Double top / bottom settings
+patternTolerancePct = input.float(0.15, "Double top/bottom matching tolerance (%)", minval=0.01, maxval=2, step=0.01)
+patternMaxBars = input.int(100, "Maximum bars between pattern tests", minval=5, maxval=500)
+patternRightBars = input.int(2, "Pattern confirmation bars", minval=1, maxval=10)
 
+// CRT settings: 1-hour dealing range, liquidity sweep, reclaim, MSS and FVG
+useCRT = input.bool(true, "Use CRT 1-hour range model")
+crtMinRR = input.float(2.0, "CRT minimum reward:risk", minval=1.0, step=0.25)
+crtWindow = input.int(12, "CRT setup validity bars", minval=2, maxval=50)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// INDICATORS AND MARKET-SPECIFIC TREND FILTERS
+// ─────────────────────────────────────────────────────────────────────────────
+isNQ = mode == "NQ"
+isCrypto = mode == "Crypto"
+tick = syminfo.mintick
+
+ema9 = ta.ema(close, 9)
+ema20 = ta.ema(close, 20)
+ema50 = ta.ema(close, 50)
+ema200 = ta.ema(close, 200)
+vwapValue = ta.vwap(hlc3)
+volAvg = ta.sma(volume, volumeLen)
+volMult = isNQ ? nqVolumeMult : cryptoVolumeMult
+volumeOK = not na(volAvg) and volume >= volAvg * volMult
+vwapLongOK = (isNQ and nqUseVWAP) or (isCrypto and cryptoUseVWAP) ? close > vwapValue : true
+vwapShortOK = (isNQ and nqUseVWAP) or (isCrypto and cryptoUseVWAP) ? close < vwapValue : true
+
+// Completed higher-timeframe bars prevent lookahead/repainting.
+[close5, e20_5, e50_5, e200_5] = request.security(syminfo.tickerid, "5", [close[1], ta.ema(close, 20)[1], ta.ema(close, 50)[1], ta.ema(close, 200)[1]], lookahead=barmerge.lookahead_on)
+[close15, e20_15, e50_15, e200_15] = request.security(syminfo.tickerid, "15", [close[1], ta.ema(close, 20)[1], ta.ema(close, 50)[1], ta.ema(close, 200)[1]], lookahead=barmerge.lookahead_on)
+[close1h, e20_1h, e50_1h, e200_1h] = request.security(syminfo.tickerid, "60", [close[1], ta.ema(close, 20)[1], ta.ema(close, 50)[1], ta.ema(close, 200)[1]], lookahead=barmerge.lookahead_on)
+[close4h, e20_4h, e50_4h, e200_4h] = request.security(syminfo.tickerid, "240", [close[1], ta.ema(close, 20)[1], ta.ema(close, 50)[1], ta.ema(close, 200)[1]], lookahead=barmerge.lookahead_on)
+[close1d, e20_1d, e50_1d, e200_1d] = request.security(syminfo.tickerid, "D", [close[1], ta.ema(close, 20)[1], ta.ema(close, 50)[1], ta.ema(close, 200)[1]], lookahead=barmerge.lookahead_on)
+
+bull5 = close5 > e20_5 and e20_5 > e50_5 and e50_5 > e200_5
+bear5 = close5 < e20_5 and e20_5 < e50_5 and e50_5 < e200_5
+bull15 = close15 > e20_15 and e20_15 > e50_15 and e50_15 > e200_15
+bear15 = close15 < e20_15 and e20_15 < e50_15 and e50_15 < e200_15
+bull1h = close1h > e20_1h and e20_1h > e50_1h and e50_1h > e200_1h
+bear1h = close1h < e20_1h and e20_1h < e50_1h and e50_1h < e200_1h
+bull4h = close4h > e20_4h and e20_4h > e50_4h and e50_4h > e200_4h
+bear4h = close4h < e20_4h and e20_4h < e50_4h and e50_4h < e200_4h
+bull1d = close1d > e20_1d and e20_1d > e50_1d and e50_1d > e200_1d
+bear1d = close1d < e20_1d and e20_1d < e50_1d and e50_1d < e200_1d
+
+nqLongTrend = bull15 and bull5
+nqShortTrend = bear15 and bear5
+cryptoLongTrend = not cryptoUseDailyTrend or (bull1h and bull4h and bull1d)
+cryptoShortTrend = not cryptoUseDailyTrend or (bear1h and bear4h and bear1d)
+longTrendOK = isNQ ? nqLongTrend : cryptoLongTrend
+shortTrendOK = isNQ ? nqShortTrend : cryptoShortTrend
+
+chartOK = not (isNQ and nqRequireOneMinute) or (timeframe.isminutes and timeframe.multiplier == 1)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// FIBONACCI PULLBACK, BOS / CHoCH, FVG AND REJECTION
+// ─────────────────────────────────────────────────────────────────────────────
+ph = ta.pivothigh(high, pivotLen, pivotLen)
+pl = ta.pivotlow(low, pivotLen, pivotLen)
+var float lastPH = na
+var float lastPL = na
+var int lastPHBar = na
+var int lastPLBar = na
 if not na(ph)
-    newBar = bar_index - rightBars
-    newHigh = ph
-    if not na(priorHigh) and newBar - priorHighBar <= maxBarsBetween and newBar > priorHighBar
-        tolerance = math.max(math.abs(priorHigh) * tolerancePct / 100.0, syminfo.mintick * 4)
-        if math.abs(newHigh - priorHigh) <= tolerance
-            doubleTop := true
-            topNeck := priorHighNeck
-            topSecondBar := newBar
-            topReject := close < open and close < emaFast
-    priorHigh := newHigh
-    priorHighBar := newBar
-    priorHighNeck := ta.lowest(low, rightBars + leftBars + 1)[rightBars]
-
+    lastPH := ph
+    lastPHBar := bar_index - pivotLen
 if not na(pl)
-    newBar = bar_index - rightBars
-    newLow = pl
-    if not na(priorLow) and newBar - priorLowBar <= maxBarsBetween and newBar > priorLowBar
-        tolerance = math.max(math.abs(priorLow) * tolerancePct / 100.0, syminfo.mintick * 4)
-        if math.abs(newLow - priorLow) <= tolerance
-            doubleBottom := true
-            bottomNeck := priorLowNeck
-            bottomSecondBar := newBar
-            bottomReject := close > open and close > emaFast
-    priorLow := newLow
-    priorLowBar := newBar
-    priorLowNeck := ta.highest(high, rightBars + leftBars + 1)[rightBars]
+    lastPL := pl
+    lastPLBar := bar_index - pivotLen
 
-// Rejection may happen on the pivot-confirmation bar. A sweep is extra credit,
-// never mandatory. Early signal is allowed before neckline confirmation.
-sweptHigh = not na(priorHigh) and high > priorHigh[1] and close < priorHigh[1]
-sweptLow = not na(priorLow) and low < priorLow[1] and close > priorLow[1]
-bullTrend = emaFast > emaSlow
-bearTrend = emaFast < emaSlow
-bullMicroShift = close > ta.highest(high, 3)[1]
-bearMicroShift = close < ta.lowest(low, 3)[1]
-bullFvg = low > high[2]
-bearFvg = high < low[2]
+upLeg = not na(lastPL) and not na(lastPH) and lastPLBar < lastPHBar and lastPH > lastPL
+downLeg = not na(lastPL) and not na(lastPH) and lastPHBar < lastPLBar and lastPH > lastPL
+upRange = upLeg ? lastPH - lastPL : na
+downRange = downLeg ? lastPH - lastPL : na
+longFibLow = upLeg ? lastPH - upRange * 0.705 : na
+longFibHigh = upLeg ? lastPH - upRange * 0.618 : na
+shortFibLow = downLeg ? lastPL + downRange * 0.618 : na
+shortFibHigh = downLeg ? lastPL + downRange * 0.705 : na
+inLongFib = upLeg and low <= longFibHigh and high >= longFibLow
+inShortFib = downLeg and high >= shortFibLow and low <= shortFibHigh
+fibLongOK = not (isNQ and nqUseFib) or inLongFib
+fibShortOK = not (isNQ and nqUseFib) or inShortFib
 
-bottomAge = not na(bottomSecondBar) ? bar_index - bottomSecondBar : 100000
-topAge = not na(topSecondBar) ? bar_index - topSecondBar : 100000
-bottomWindow = bottomAge >= 0 and bottomAge <= rightBars + 3
-topWindow = topAge >= 0 and topAge <= rightBars + 3
+bullBOS = close > ta.highest(high, structureLen)[1]
+bearBOS = close < ta.lowest(low, structureLen)[1]
+bullCHoCH = bullBOS and close[1] < ema20[1]
+bearCHoCH = bearBOS and close[1] > ema20[1]
+bullFVG = low > high[2]
+bearFVG = high < low[2]
+longReject = close > open and close > ema9
+shortReject = close < open and close < ema9
+emaLongOK = close > ema9 and ema9 > ema20
+emaShortOK = close < ema9 and ema9 < ema20
 
-bullRejectNow = bottomWindow and close > open and close > emaFast
-bearRejectNow = topWindow and close < open and close < emaFast
+// ─────────────────────────────────────────────────────────────────────────────
+// DOUBLE TOP / DOUBLE BOTTOM — EARLY REJECTION BEFORE NECKLINE BREAK
+// The pivot is confirmed after patternRightBars; the neckline break is not
+// required for the early setup. A matching second test receives 25 points.
+// ─────────────────────────────────────────────────────────────────────────────
+pHigh = ta.pivothigh(high, pivotLen, patternRightBars)
+pLow = ta.pivotlow(low, pivotLen, patternRightBars)
+var float previousTop = na
+var int previousTopBar = na
+var float previousBottom = na
+var int previousBottomBar = na
+var float doubleTopNeck = na
+var float doubleBottomNeck = na
+var int doubleTopBar = na
+var int doubleBottomBar = na
+bool newDoubleTop = false
+bool newDoubleBottom = false
 
-bullScore = (doubleBottom or bullRejectNow ? 35 : 0) + (bullRejectNow ? 20 : 0) + (sweptLow ? 15 : 0) + (bullMicroShift ? 15 : 0) + (bullFvg ? 10 : 0) + (bullTrend ? 5 : 0)
-bearScore = (doubleTop or bearRejectNow ? 35 : 0) + (bearRejectNow ? 20 : 0) + (sweptHigh ? 15 : 0) + (bearMicroShift ? 15 : 0) + (bearFvg ? 10 : 0) + (bearTrend ? 5 : 0)
+if not na(pHigh)
+    pBar = bar_index - patternRightBars
+    if not na(previousTop) and pBar > previousTopBar and pBar - previousTopBar <= patternMaxBars
+        tol = math.max(math.abs(previousTop) * patternTolerancePct / 100.0, tick * 4)
+        if math.abs(pHigh - previousTop) <= tol
+            newDoubleTop := true
+            doubleTopNeck := ta.lowest(low, pBar - previousTopBar + 1)[patternRightBars]
+            doubleTopBar := bar_index
+    previousTop := pHigh
+    previousTopBar := pBar
 
-bullEarly = bottomWindow and bullRejectNow and bullScore >= minScore and (not useTrend or bullTrend)
-bearEarly = topWindow and bearRejectNow and bearScore >= minScore and (not useTrend or bearTrend)
+if not na(pLow)
+    pBar = bar_index - patternRightBars
+    if not na(previousBottom) and pBar > previousBottomBar and pBar - previousBottomBar <= patternMaxBars
+        tol = math.max(math.abs(previousBottom) * patternTolerancePct / 100.0, tick * 4)
+        if math.abs(pLow - previousBottom) <= tol
+            newDoubleBottom := true
+            doubleBottomNeck := ta.highest(high, pBar - previousBottomBar + 1)[patternRightBars]
+            doubleBottomBar := bar_index
+    previousBottom := pLow
+    previousBottomBar := pBar
 
-// Neckline break is a later confirmation, not a prerequisite for early alerts.
-bullConfirmed = not na(bottomNeck) and close > bottomNeck and close[1] <= bottomNeck
-bearConfirmed = not na(topNeck) and close < topNeck and close[1] >= topNeck
+doubleTopActive = not na(doubleTopBar) and bar_index - doubleTopBar <= patternRightBars + 3
+doubleBottomActive = not na(doubleBottomBar) and bar_index - doubleBottomBar <= patternRightBars + 3
+doubleTopReject = doubleTopActive and close < open and close < ema9
+doubleBottomReject = doubleBottomActive and close > open and close > ema9
+doubleTopConfirmed = not na(doubleTopNeck) and close < doubleTopNeck and close[1] >= doubleTopNeck
+doubleBottomConfirmed = not na(doubleBottomNeck) and close > doubleBottomNeck and close[1] <= doubleBottomNeck
 
-plot(showNeckline ? bottomNeck : na, "Double-bottom neckline", color=color.new(color.lime, 35), style=plot.style_linebr)
-plot(showNeckline ? topNeck : na, "Double-top neckline", color=color.new(color.red, 35), style=plot.style_linebr)
-plot(emaFast, "EMA 9", color=color.aqua)
-plot(emaSlow, "EMA 20", color=color.orange)
+// ─────────────────────────────────────────────────────────────────────────────
+// CRT: PREVIOUS COMPLETED 1H RANGE → LIQUIDITY SWEEP → RECLAIM → MSS → FVG
+// ─────────────────────────────────────────────────────────────────────────────
+prevHourHigh = request.security(syminfo.tickerid, "60", high[1], lookahead=barmerge.lookahead_on)
+prevHourLow = request.security(syminfo.tickerid, "60", low[1], lookahead=barmerge.lookahead_on)
+sweepBelowRange = low < prevHourLow and close > prevHourLow
+sweepAboveRange = high > prevHourHigh and close < prevHourHigh
+var int bullSweepBar = na
+var int bearSweepBar = na
+var float bullSweepLow = na
+var float bearSweepHigh = na
+if sweepBelowRange
+    bullSweepBar := bar_index
+    bullSweepLow := low
+if sweepAboveRange
+    bearSweepBar := bar_index
+    bearSweepHigh := high
+bullSweepRecent = not na(bullSweepBar) and bar_index - bullSweepBar <= crtWindow
+bearSweepRecent = not na(bearSweepBar) and bar_index - bearSweepBar <= crtWindow
+crtBull = useCRT and bullSweepRecent and bullBOS and bullFVG
+crtBear = useCRT and bearSweepRecent and bearBOS and bearFVG
+crtBullRisk = not na(bullSweepLow) ? close - (bullSweepLow - stopBufferTicks * tick) : na
+crtBearRisk = not na(bearSweepHigh) ? (bearSweepHigh + stopBufferTicks * tick) - close : na
+crtBullRR = crtBullRisk > 0 ? (prevHourHigh - close) / crtBullRisk : na
+crtBearRR = crtBearRisk > 0 ? (close - prevHourLow) / crtBearRisk : na
+crtBullValid = crtBull and crtBullRisk > tick and crtBullRR >= crtMinRR
+crtBearValid = crtBear and crtBearRisk > tick and crtBearRR >= crtMinRR
 
-plotshape(bullEarly, title="Early bullish double bottom", style=shape.labelup, location=location.belowbar, color=color.lime, text="EARLY LONG", textcolor=color.black)
-plotshape(bearEarly, title="Early bearish double top", style=shape.labeldown, location=location.abovebar, color=color.red, text="EARLY SHORT", textcolor=color.white)
-plotshape(bullConfirmed, title="Bullish neckline confirmation", style=shape.triangleup, location=location.belowbar, color=color.green, text="DB CONF")
-plotshape(bearConfirmed, title="Bearish neckline confirmation", style=shape.triangledown, location=location.abovebar, color=color.maroon, text="DT CONF")
+// ─────────────────────────────────────────────────────────────────────────────
+// CONFLUENCE SCORE: 100 POINTS MAX
+// NQ: 15m trend 20, 5m trend 15, fib 15, VWAP 10, EMA 10, structure 10,
+//     volume 5, pattern 25 (pattern points can replace some confluence).
+// Crypto: 1H/4H/1D trend 35, VWAP 10 optional, EMA 10, structure 10,
+//         volume 10, pattern 25.
+// CRT confirmation adds 15 points, capped at 100.
+// ─────────────────────────────────────────────────────────────────────────────
+patternLongPts = doubleBottomActive ? 25 : 0
+patternShortPts = doubleTopActive ? 25 : 0
+nqLongScore = (bull15 ? 20 : 0) + (bull5 ? 15 : 0) + (inLongFib ? 15 : 0) + (vwapLongOK ? 10 : 0) + (emaLongOK ? 10 : 0) + ((bullBOS or bullCHoCH) ? 10 : 0) + (volumeOK ? 5 : 0) + patternLongPts
+nqShortScore = (bear15 ? 20 : 0) + (bear5 ? 15 : 0) + (inShortFib ? 15 : 0) + (vwapShortOK ? 10 : 0) + (emaShortOK ? 10 : 0) + ((bearBOS or bearCHoCH) ? 10 : 0) + (volumeOK ? 5 : 0) + patternShortPts
+cryptoLongScore = ((bull1h ? 12 : 0) + (bull4h ? 13 : 0) + (bull1d ? 10 : 0)) + (vwapLongOK ? 10 : 0) + (emaLongOK ? 10 : 0) + ((bullBOS or bullCHoCH) ? 10 : 0) + (volumeOK ? 10 : 0) + patternLongPts
+cryptoShortScore = ((bear1h ? 12 : 0) + (bear4h ? 13 : 0) + (bear1d ? 10 : 0)) + (vwapShortOK ? 10 : 0) + (emaShortOK ? 10 : 0) + ((bearBOS or bearCHoCH) ? 10 : 0) + (volumeOK ? 10 : 0) + patternShortPts
+rawLongScore = isNQ ? nqLongScore : cryptoLongScore
+rawShortScore = isNQ ? nqShortScore : cryptoShortScore
+longScore = math.min(100, rawLongScore + (crtBullValid ? 15 : 0))
+shortScore = math.min(100, rawShortScore + (crtBearValid ? 15 : 0))
 
-if showLabels and bullEarly
-    label.new(bar_index, low, "A-CANDIDATE LONG\nScore: " + str.tostring(bullScore) + "/100\nStop: below second low", style=label.style_label_up, color=color.lime, textcolor=color.black)
-if showLabels and bearEarly
-    label.new(bar_index, high, "A-CANDIDATE SHORT\nScore: " + str.tostring(bearScore) + "/100\nStop: above second high", style=label.style_label_down, color=color.red, textcolor=color.white)
+// Grades requested: A− 80–84, A 85–89, A+ 90–100. Alert threshold defaults to 80.
+longGrade = longScore >= 90 ? "A+" : longScore >= 85 ? "A" : longScore >= 80 ? "A-" : "—"
+shortGrade = shortScore >= 90 ? "A+" : shortScore >= 85 ? "A" : shortScore >= 80 ? "A-" : "—"
+longSetup = chartOK and longScore >= minAlertScore and longReject and (longTrendOK or doubleBottomReject or crtBullValid) and fibLongOK
+shortSetup = chartOK and shortScore >= minAlertScore and shortReject and (shortTrendOK or doubleTopReject or crtBearValid) and fibShortOK
 
-alertcondition(bullEarly, "Early Double Bottom — Bullish", "Early bullish double-bottom rejection on {{ticker}} ({{interval}}). Check score, stop below second low, and risk.")
-alertcondition(bearEarly, "Early Double Top — Bearish", "Early bearish double-top rejection on {{ticker}} ({{interval}}). Check score, stop above second high, and risk.")
-alertcondition(bullConfirmed, "Double Bottom — Neckline Confirmed", "Bullish double-bottom neckline break on {{ticker}} ({{interval}}).")
-alertcondition(bearConfirmed, "Double Top — Neckline Confirmed", "Bearish double-top neckline break on {{ticker}} ({{interval}}).")
+// ─────────────────────────────────────────────────────────────────────────────
+// GUIDANCE LEVELS: structure stop, 1R scale-out, 2R final target.
+// Informational only. No orders are sent.
+// ─────────────────────────────────────────────────────────────────────────────
+longStop = (crtBullValid and not na(bullSweepLow) ? bullSweepLow : ta.lowest(low, structureLen)) - stopBufferTicks * tick
+shortStop = (crtBearValid and not na(bearSweepHigh) ? bearSweepHigh : ta.highest(high, structureLen)) + stopBufferTicks * tick
+longRisk = close - longStop
+shortRisk = shortStop - close
+var float plottedEntry = na
+var float plottedStop = na
+var float plottedT1 = na
+var float plottedT2 = na
+var string plottedSide = "WAIT"
+var string plottedGrade = "—"
+if longSetup and longRisk > tick
+    plottedEntry := close
+    plottedStop := longStop
+    plottedT1 := close + longRisk * target1R
+    plottedT2 := close + longRisk * target2R
+    plottedSide := "LONG"
+    plottedGrade := longGrade
+if shortSetup and shortRisk > tick
+    plottedEntry := close
+    plottedStop := shortStop
+    plottedT1 := close - shortRisk * target1R
+    plottedT2 := close - shortRisk * target2R
+    plottedSide := "SHORT"
+    plottedGrade := shortGrade
+
+// ─────────────────────────────────────────────────────────────────────────────
+// DISPLAY
+// ─────────────────────────────────────────────────────────────────────────────
+plot(ema9, "EMA 9", color=color.aqua)
+plot(ema20, "EMA 20", color=color.orange)
+plot(ema50, "EMA 50", color=color.yellow)
+plot(ema200, "EMA 200", color=color.purple)
+plot((isNQ and nqUseVWAP) or (isCrypto and cryptoUseVWAP) ? vwapValue : na, "VWAP", color=color.white)
+plot(showTradeLevels ? plottedEntry : na, "Latest signal entry", color=color.white, style=plot.style_linebr, linewidth=2)
+plot(showTradeLevels ? plottedStop : na, "Latest suggested stop", color=color.red, style=plot.style_linebr, linewidth=2)
+plot(showTradeLevels ? plottedT1 : na, "Target 1", color=color.new(color.lime, 20), style=plot.style_linebr)
+plot(showTradeLevels ? plottedT2 : na, "Target 2", color=color.lime, style=plot.style_linebr, linewidth=2)
+
+plotshape(longSetup, title="A-grade long setup", style=shape.labelup, location=location.belowbar, color=color.lime, text="LONG", textcolor=color.black)
+plotshape(shortSetup, title="A-grade short setup", style=shape.labeldown, location=location.abovebar, color=color.red, text="SHORT", textcolor=color.white)
+plotshape(doubleBottomConfirmed, title="Double bottom neckline confirmed", style=shape.triangleup, location=location.belowbar, color=color.green, text="DB CONF")
+plotshape(doubleTopConfirmed, title="Double top neckline confirmed", style=shape.triangledown, location=location.abovebar, color=color.maroon, text="DT CONF")
+if showPatternLabels and doubleBottomReject
+    label.new(bar_index, low, "DOUBLE BOTTOM\nEARLY LONG", style=label.style_label_up, color=color.lime, textcolor=color.black)
+if showPatternLabels and doubleTopReject
+    label.new(bar_index, high, "DOUBLE TOP\nEARLY SHORT", style=label.style_label_down, color=color.red, textcolor=color.white)
+
+var table dash = table.new(position.top_right, 2, 7, border_width=1)
+if barstate.islast and showDashboard
+    table.cell(dash, 0, 0, "NQ SIGNAL PRO", bgcolor=color.rgb(25, 40, 60), text_color=color.white)
+    table.cell(dash, 1, 0, mode, bgcolor=color.rgb(25, 40, 60), text_color=color.white)
+    table.cell(dash, 0, 1, "LONG")
+    table.cell(dash, 1, 1, str.tostring(longScore) + "/100 " + longGrade, text_color=longScore >= 80 ? color.lime : color.silver)
+    table.cell(dash, 0, 2, "SHORT")
+    table.cell(dash, 1, 2, str.tostring(shortScore) + "/100 " + shortGrade, text_color=shortScore >= 80 ? color.red : color.silver)
+    table.cell(dash, 0, 3, "Trend")
+    table.cell(dash, 1, 3, longTrendOK ? "BULL" : shortTrendOK ? "BEAR" : "MIXED")
+    table.cell(dash, 0, 4, "Double top/bottom")
+    table.cell(dash, 1, 4, doubleBottomActive ? "BOTTOM" : doubleTopActive ? "TOP" : "—")
+    table.cell(dash, 0, 5, "CRT")
+    table.cell(dash, 1, 5, crtBullValid ? "BULLISH" : crtBearValid ? "BEARISH" : "—")
+    table.cell(dash, 0, 6, "Latest signal")
+    table.cell(dash, 1, 6, plottedSide + " " + plottedGrade)
+
+alertcondition(longSetup, "NQ Signal Pro — A-grade LONG", "A-grade LONG setup on {{ticker}} ({{interval}}). Review entry, stop and targets on chart. Manual execution only.")
+alertcondition(shortSetup, "NQ Signal Pro — A-grade SHORT", "A-grade SHORT setup on {{ticker}} ({{interval}}). Review entry, stop and targets on chart. Manual execution only.")
+alertcondition(doubleBottomReject, "Early Double Bottom — Bullish", "Early double-bottom rejection on {{ticker}} ({{interval}}); neckline break is not required.")
+alertcondition(doubleTopReject, "Early Double Top — Bearish", "Early double-top rejection on {{ticker}} ({{interval}}); neckline break is not required.")
+alertcondition(doubleBottomConfirmed, "Double Bottom — Neckline Confirmed", "Double-bottom neckline break on {{ticker}} ({{interval}}).")
+alertcondition(doubleTopConfirmed, "Double Top — Neckline Confirmed", "Double-top neckline break on {{ticker}} ({{interval}}).")
+alertcondition(crtBullValid, "CRT — Bullish", "Bullish CRT sweep/reclaim/MSS/FVG setup on {{ticker}} ({{interval}}).")
+alertcondition(crtBearValid, "CRT — Bearish", "Bearish CRT sweep/reclaim/MSS/FVG setup on {{ticker}} ({{interval}}).")
