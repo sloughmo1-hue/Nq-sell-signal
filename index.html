@@ -329,6 +329,7 @@ async function loadEconomicForecast(){
   if(!response.ok)throw new Error('History HTTP '+response.status);
   forecastStats=buildReactionStats(parseCsv(await response.text()));
   if(forecastSelected)forecastRenderDetail();
+  if(forecastEvents.length)forecastRenderList();
   return true;
  })();
  const [calendarResult,historyResult]=await Promise.allSettled([calendarTask,historyTask]);
