@@ -9,7 +9,7 @@
 </style>
 </head>
 <body>
-<header><h1>📈 NQ Signal Pro</h1><div class="muted">Your trading dashboard · Manual execution only</div><nav class="nav"><a href="#dashboard">Home</a><a href="#crypto">Crypto</a><a href="#nq">NQ Signals</a><a href="#calendar">Economic Calendar</a><a href="#newsBriefing">News Explained</a><a href="#planner">Trade Planner</a><a href="#rules">Rules</a></nav></header>
+<header><h1>📈 NQ Signal Pro</h1><div class="muted">Your trading dashboard · Manual execution only</div><nav class="nav"><a href="#dashboard">Home</a><a href="#crypto">Crypto</a><a href="#nq">NQ Signals</a><a href="#calendar">Economic Calendar</a><a href="#economicForecast">News Forecast</a><a href="#newsBriefing">News Explained</a><a href="#planner">Trade Planner</a><a href="#rules">Rules</a></nav></header>
 <main>
 <div class="notice"><b>Important:</b> Crypto prices below come from Hyperliquid public market data, the venue used by Phantom Perps. This first connection is a live-data test, not a validated trading strategy. No orders are placed.</div>
 <div class="grid" id="dashboard">
@@ -77,6 +77,12 @@
 <p class="feednote"><b>Important:</b> The recent-reading average is a simple historical baseline, not Wall Street's consensus forecast. The historical reaction dataset measures what NQ did after each event; it does not prove the news caused the move or predict the next one. Wait for the actual release and price confirmation.</p>
 <p class="feednote">Calendar data: <a href="https://xoomar.com/markets/api/calendar" target="_blank" rel="noopener">XOOMAR / official agency schedules</a>. NQ reaction history: <a href="https://github.com/trafice/us-release-reactions" target="_blank" rel="noopener">TradingCipher release-reactions dataset (CC BY 4.0)</a>.</p>
 </section>
+<section class="card full" id="economicForecast">
+<div class="section-kicker">Forward-looking event outlook</div><h2>🧭 Economic News Forecast</h2>
+<p class="muted">A simple NQ event outlook using the published US calendar and measured Nasdaq-100 reactions to similar releases. Select an event for its detailed breakdown.</p>
+<div class="marketline"><span id="forecastStatus" class="pill yellow">Loading calendar and history…</span><button id="forecastRefresh" type="button">Refresh forecast</button></div>
+<div id="forecastList" style="margin-top:12px"><p class="muted">Loading upcoming events…</p></div><div id="forecastDetail" class="notice" style="margin-top:14px">Choose an event to see its forecast.</div>
+<p class="feednote">Data: <a href="https://xoomar.com/markets/api/calendar" target="_blank" rel="noopener">XOOMAR / official US agency schedules</a> and <a href="https://github.com/trafice/us-release-reactions" target="_blank" rel="noopener">TradingCipher historical Nasdaq-100 release reactions</a>. This calendar does not publish Wall Street consensus. NQ live price, Treasury-yield trend and real-time Fed-funds futures are not connected, so forecasts are cautious historical tendencies, not validated predictions.</p></section>
 <section class="card" id="nq"><div class="section-kicker">Futures workspace</div><h2>NQ market status</h2><div class="status">MANUAL PLANNING</div><p class="muted">NQ live data is not connected to this dashboard. Your Apex-connected TradingView chart remains separate.</p><p>Instrument: <b>NQ · Nasdaq futures</b></p><p>Data connection: <b style="color:#ff6878">Not connected</b></p></section>
 <section class="card"><div class="section-kicker">Pre-trade checklist</div><h2>Manual NQ confluence checklist</h2><div class="checks"><label><input type="checkbox">15-minute trend supports direction</label><label><input type="checkbox">5-minute structure confirmation</label><label><input type="checkbox">1-minute entry confirmation</label><label><input type="checkbox">Reaction at key level / Fibonacci zone</label><label><input type="checkbox">VWAP and EMA alignment</label><label><input type="checkbox">Clear stop and target</label></div><p id="score" class="muted">0 / 6 checked — not a probability or signal score.</p></section>
 <section class="card full" id="planner"><div class="section-kicker">Plan before entry</div><h2>Manual NQ trade planner</h2><div class="fields"><label>Direction<select id="dir"><option>Long</option><option>Short</option></select></label><label>Entry<input id="entry" type="number" step=".25" placeholder="Entry price"></label><label>Stop<input id="stop" type="number" step=".25" placeholder="Stop price"></label><label>Target<input id="target" type="number" step=".25" placeholder="Target price"></label></div><div class="result" id="rr">Risk / reward: —</div><p class="muted" id="detail">Enter prices to calculate planned risk and reward in NQ points.</p><button id="calc">Calculate</button><button id="reset">Reset</button></section>
@@ -237,6 +243,40 @@ async function loadAutoNews(){
 }
 $('refreshNews').addEventListener('click',()=>{loadAutoNews();loadNewsAnalyzer()});
 loadAutoNews();setInterval(loadAutoNews,5*60*1000);
+
+
+let forecastEvents=[],forecastStats={},forecastSelected=null;
+function forecastKey(name){const n=String(name||'').toLowerCase();if(/consumer price|\\bcpi\\b/.test(n))return'cpi';if(/producer price|\\bppi\\b/.test(n))return'ppi';if(/nonfarm|employment situation|payroll/.test(n))return'nfp';if(/jolts|job openings/.test(n))return'jolts';if(/fomc|fed.*rate decision/.test(n))return'fomc';if(/gross domestic product|\\bgdp\\b/.test(n))return'gdp';if(/personal income and outlays|\\bpce\\b/.test(n))return'core_pce';if(/retail sales/.test(n))return'retail_sales';return''}
+function escForecast(v){return String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function forecastClass(st){if(!st||st.count<10||!Number.isFinite(st.up30))return'mixed';if(st.up30>=58)return'bull';if(st.up30<=42)return'bear';return'mixed'}
+function forecastRenderDetail(){
+ const e=forecastSelected;if(!e)return;const st=forecastStats[forecastKey(e.eventName)],bias=forecastClass(st),past=Date.parse(e.scheduledAt)<Date.now();
+ const dir=bias==='bull'?'🟢 BULLISH NQ':bias==='bear'?'🔴 BEARISH NQ':'🟡 NOT SURE / MIXED';
+ const date=new Intl.DateTimeFormat('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/New_York',timeZoneName:'short'}).format(new Date(e.scheduledAt));
+ const impact=String(e.importance||'').toLowerCase()==='high'?'High':String(e.importance||'').toLowerCase()==='med'?'Medium':'Low';
+ const why=bias==='bull'?'Similar releases were followed by an NQ-proxy rise more often in this sample. This is an unconditional historical tendency, not proof this release will be bullish.':bias==='bear'?'Similar releases were followed by an NQ-proxy decline more often in this sample. This is an unconditional historical tendency, not proof this release will be bearish.':'The historical sample is too small or too balanced to show a useful directional edge.';
+ const hist=st?'Historical NQ proxy: '+st.up30.toFixed(1)+'% rose, '+(100-st.up30).toFixed(1)+'% fell after similar releases. Median 30-minute move '+(st.med30>0?'+':'')+Number(st.med30).toFixed(3)+'%; typical 30-minute range '+Number(st.range30).toFixed(3)+'%. Sample: '+st.count+' observations ('+st.from+' to '+st.to+').':'No matching historical sample is available.';
+ const actual=e.actual!==null&&e.actual!==undefined&&e.actual!==''?'Actual '+e.actual+' '+(e.unit||'')+'; previous '+(e.previous??'not supplied')+'. Consensus is not published by this source, so surprise vs expectations cannot be measured.':'No actual result published yet.';
+ $('forecastDetail').innerHTML='<div class="marketline"><b>'+escForecast(e.eventName)+'</b><span class="pill">'+date+'</span></div><h3>'+dir+'</h3><p><b>Confidence:</b> Low &nbsp; <b>Expected impact:</b> '+impact+'</p><p><b>Why:</b> '+why+'</p><p><b>Historical pattern:</b> '+hist+'</p><p><b>Previous:</b> '+escForecast(e.previous)+' · <b>Consensus:</b> '+escForecast(e.forecast??'Not published')+' · <b>Actual:</b> '+escForecast(e.actual??'Pending')+'</p><p><b>Actual release check:</b> '+escForecast(actual)+'</p><p><b>Current conditions:</b> NQ live trend, 2-year Treasury yield and Fed-funds futures are not connected. That prevents a stronger forecast. '+(past?'Event has passed; compare the actual release with NQ price action.':'Wait for the actual number and confirm with NQ price action.')+'</p><p class="small muted">Historical percentages describe past moves, not the probability of the next move. The dataset does not separate reactions by above/below-consensus surprises.</p>';
+}
+function forecastRenderList(){
+ const root=$('forecastList'),events=forecastEvents.filter(e=>e.scheduledAt).sort((a,b)=>Date.parse(a.scheduledAt)-Date.parse(b.scheduledAt));
+ if(!events.length){root.textContent='No events returned by the calendar.';return}
+ root.innerHTML=events.map((e,i)=>{const st=forecastStats[forecastKey(e.eventName)],b=forecastClass(st),past=Date.parse(e.scheduledAt)<Date.now(),label=b==='bull'?'🟢 BULLISH NQ':b==='bear'?'🔴 BEARISH NQ':'🟡 NOT SURE / MIXED',date=new Intl.DateTimeFormat('en-US',{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/New_York',timeZoneName:'short'}).format(new Date(e.scheduledAt));return '<button type="button" data-fidx="'+i+'" style="display:block;width:100%;text-align:left;background:#142238;border:1px solid #30445f;margin:7px 0;padding:12px;border-radius:10px"><div class="marketline"><b>'+escForecast(e.eventName)+'</b><span class="pill">'+label+'</span></div><div class="muted small">'+date+' · '+String(e.importance||'unknown').toUpperCase()+' · '+(past?'Released':'Upcoming')+'</div><div class="small">Previous: '+escForecast(e.previous)+' · Forecast: '+escForecast(e.forecast??'Not published')+' · Actual: '+escForecast(e.actual??'Pending')+'</div></button>'}).join('');
+ root.querySelectorAll('[data-fidx]').forEach(b=>b.addEventListener('click',()=>{forecastSelected=events[Number(b.dataset.fidx)];forecastRenderDetail()}));
+ if(!forecastSelected)forecastSelected=events.find(e=>Date.parse(e.scheduledAt)>=Date.now())||events[0];forecastRenderDetail();
+}
+async function loadEconomicForecast(){
+ const status=$('forecastStatus');status.textContent='Loading calendar and history…';
+ try{
+  const from=new Date(Date.now()-7*86400000).toISOString().slice(0,10),to=new Date(Date.now()+45*86400000).toISOString().slice(0,10);
+  const [cr,hr]=await Promise.all([fetch('https://xoomar.com/api/markets/calendar?from='+from+'&to='+to,{cache:'no-store'}),fetch('https://raw.githubusercontent.com/trafice/us-release-reactions/main/us_release_reactions.csv',{cache:'no-store'})]);
+  if(!cr.ok)throw new Error('Calendar HTTP '+cr.status);const cal=await cr.json();forecastEvents=Array.isArray(cal.data)?cal.data:[];
+  if(hr.ok)forecastStats=buildReactionStats(parseCsv(await hr.text()));else forecastStats={};
+  forecastRenderList();status.textContent='Updated '+(cal.updatedAt?new Date(cal.updatedAt).toLocaleTimeString():'now')+' · '+forecastEvents.length+' events';
+ }catch(err){status.textContent='Feed unavailable: '+err.message;$('forecastList').textContent='Calendar unavailable. The existing TradingView calendar remains available above; retry shortly.'}
+}
+$('forecastRefresh').addEventListener('click',loadEconomicForecast);loadEconomicForecast();setInterval(loadEconomicForecast,15*60*1000);
 
 const boxes=[...document.querySelectorAll('.checks input')];
 function score(){let n=boxes.filter(x=>x.checked).length;$('score').textContent=n+' / 6 checked — not a probability or signal score.'}
