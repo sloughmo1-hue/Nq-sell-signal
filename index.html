@@ -40,7 +40,13 @@
 <div class="section-kicker">This week's market-moving releases</div>
 <h2>📅 Weekly Economic Calendar</h2>
 <p class="muted">U.S. economic events filtered for high importance — especially useful for NQ. Check the listed time and your local time zone before trading.</p>
-<div class="calendar-frame">
+<div id="autoNewsFeed" class="notice" style="margin:14px 0">
+ <div class="marketline"><b>🔄 Automatic U.S. News Feed</b><button id="refreshNews" type="button">Refresh news</button></div>
+ <p class="small" id="newsFeedStatus">Loading upcoming high-impact releases and published results…</p>
+ <div id="newsEvents" class="small">Connecting to economic data source…</div>
+ <p class="feednote">Data: <a href="https://xoomar.com/markets/calendar" target="_blank" rel="noopener">XOOMAR</a>, sourced from U.S. government agencies and FRED. Actual and previous values are supplied where available. Consensus forecasts are not included in this free feed.</p>
+ </div>
+ <div class="calendar-frame">
 <div class="tradingview-widget-container">
 <div class="tradingview-widget-container__widget"></div>
 <div class="tradingview-widget-copyright"><a href="https://www.tradingview.com/economic-calendar/" rel="noopener nofollow" target="_blank">Economic Calendar</a><span class="muted"> · Powered by TradingView</span></div>
@@ -79,6 +85,37 @@
 </main>
 <script>
 const $=id=>document.getElementById(id);
+async function loadAutoNews(){
+ const status=$('newsFeedStatus'), list=$('newsEvents');
+ status.textContent='Updating from the economic data feed…';
+ try{
+  const response=await fetch('https://xoomar.com/api/markets/calendar?importance=high',{headers:{'Accept':'application/json'},cache:'no-store'});
+  if(!response.ok)throw new Error('Feed returned HTTP '+response.status);
+  const payload=await response.json();
+  const events=Array.isArray(payload.data)?payload.data:[];
+  const now=Date.now();
+  const upcoming=events.filter(e=>e.scheduledAt&&Date.parse(e.scheduledAt)>=now-36*60*60*1000);
+  const fmtDate=v=>new Intl.DateTimeFormat(undefined,{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/Toronto',timeZoneName:'short'}).format(new Date(v));
+  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  if(!upcoming.length){list.textContent='No high-impact events were returned for the current window.'}
+  else list.innerHTML=upcoming.slice(0,12).map(e=>{
+   const released=!!(e.actual!==null&&e.actual!==undefined&&e.actual!=='');
+   const vals=released?'<b>Actual:</b> '+esc(e.actual)+' '+esc(e.unit||'')+' &nbsp; <b>Previous:</b> '+esc(e.previous??'Not supplied'):'<b>Not released yet.</b> Previous: '+esc(e.previous??'Not supplied');
+   const when=fmtDate(e.scheduledAt);
+   const label=released?'Published result':'Upcoming release';
+   return '<div style="padding:10px 0;border-top:1px solid #38506e"><div class="marketline"><b>'+esc(e.eventName)+'</b><span class="pill">'+label+'</span></div><div class="muted">'+esc(when)+' · '+esc(e.periodLabel||'')+'</div><div style="margin-top:4px">'+vals+'</div><div class="muted">Forecast: not supplied by this free data feed</div></div>';
+  }).join('');
+  const updated=payload.updatedAt?new Date(payload.updatedAt).toLocaleString():'time unavailable';
+  status.textContent='Updated '+updated+' · '+upcoming.length+' high-impact event(s) in feed. Automatically refreshes every 5 minutes.';
+ }catch(err){
+  status.textContent='Automatic feed could not load: '+err.message+'. The TradingView calendar below is still available.';
+  list.textContent='Check your connection or tap Refresh news to try again.';
+ }
+}
+$('refreshNews').addEventListener('click',loadAutoNews);
+loadAutoNews();
+setInterval(loadAutoNews,5*60*1000);
+
 const newsGuides={
  inflation:{above:{bias:'Usually bearish pressure for NQ',title:'Prices are rising hotter than expected.',why:'That can make investors think interest rates may stay high for longer. Higher rates can make expensive growth stocks less attractive.',watch:'Watch Treasury yields and the U.S. dollar. If both jump and NQ sells off, that supports the bearish reading.'},below:{bias:'Usually bullish support for NQ',title:'Prices are cooling more than expected.',why:'That can make investors think the Fed may have more room to lower rates. Lower rate pressure can help growth stocks.',watch:'Watch whether yields and the dollar fall and whether NQ holds its bounce.'},inline:{bias:'Often a muted or mixed reaction',title:'Inflation came in close to what traders expected.',why:'There may be no big surprise. Traders may focus on the details or what the Fed says next.',watch:'Watch the first market reaction and the individual CPI/PCE components.'}},
  jobs:{above:{bias:'Mixed — growth good, rate pressure possible',title:'The jobs report is stronger than expected.',why:'More jobs can mean a healthy economy, which is good. But it can also make the Fed less likely to cut rates, which can pressure NQ.',watch:'Check wage growth and unemployment too. Rising yields with falling NQ would suggest rate worries are winning.'},below:{bias:'Mixed — rate relief, growth worries possible',title:'The jobs report is weaker than expected.',why:'A softer report can raise hopes for lower rates, which may help NQ. But if it looks like the economy is weakening too much, investors may worry about growth.',watch:'Check unemployment and wages. See whether NQ rises calmly or sells off on recession fears.'},inline:{bias:'Often a muted or mixed reaction',title:'The jobs report is close to expectations.',why:'The big surprise may be missing. Traders may pay more attention to wages, unemployment, and revisions to earlier months.',watch:'Watch yields, the dollar, and NQ after the details are released.'}},
